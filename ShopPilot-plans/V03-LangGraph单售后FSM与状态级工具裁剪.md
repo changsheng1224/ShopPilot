@@ -40,7 +40,7 @@
   1. 定义 7 个核心 SOP 状态节点：
      - `INIT`（识别售后诉求：退货退款 / 仅退款 / 换货 / 改地址）
      - `IDENTIFY_ORDER`（定位具体订单与目标子项 SKU，缺少信息时主动澄清）
-     - `CHECK_ELIGIBILITY`（强制调用确定性规则引擎与报价器，校验资格并生成 `RefundQuote`）
+     - `CHECK_ELIGIBILITY`（调用规则引擎校验操作资格；现金退款额外取得绑定 `bound_item_id` 的单件 `RefundQuote`，换货核验目标规格、价格和库存）
      - `AWAITING_USER_CONFIRM`（向买家清晰展示精确退款额/换货规格/退货说明，等待买家明确同意；若买家拒绝则优雅退回或关闭）
      - `EXECUTE_MUTATION`（仅在确认后执行带幂等键的权威写工具）
      - `SETTLED`（向买家播报基于真实回执的受理单号与后续步骤）
@@ -64,7 +64,7 @@
 ### V03-003：确定性 Edge Guards 与防状态漂移校验
 - **目标**：保证状态推进严格受真实业务事实驱动，防止多轮对话中参数悄悄漂移。
 - **功能细节**：
-  1. 在进入 `EXECUTE_MUTATION` 前，Edge Guard 强制核对：`eligibility_passed == True`、`quote_hash` 有效、用户已给出明确肯定确认、且即将提交的写工具入参（`order_id / item_id / refund_cents`）与 `AWAITING_USER_CONFIRM` 阶段用户确认的快照 100% 一致。
+  1. 进入 `EXECUTE_MUTATION` 前，要求资格为 `allow`、买家明确确认、执行参数与确认快照一致。现金退款还要核验同订单、同子项、同原因的有效 `quote_hash` 及已确认金额；换货核对已确认的 `target_sku_id` 和零现金金额，改地址核对已确认的新地址。
   2. 自动生成稳定 `idempotency_key = sha256(session_id + order_id + item_id + action_type + confirm_turn_id)`，防止网络抖动或节点重试导致重复建退款单。
 - **边界与约束**：
   - 若用户在 `AWAITING_USER_CONFIRM` 阶段修改了诉求（例如从“仅退款”改口为“换货”），自动清空旧 `RefundQuote` 并回退至 `CHECK_ELIGIBILITY` 重算，杜绝拿旧报价执行新操作。
@@ -84,7 +84,7 @@
   2. 提供 `shoppilot chat --user <user_id> [--scenario <seed.yaml>] [--debug-fsm]`：开启多轮终端对话，`--debug-fsm` 模式下每轮清晰打印当前 `fsm_state`、本节点允许工具集、工具执行回执与数据库变化。
   3. 提供 FastAPI `POST /api/chat` 接口，返回助手回复、当前状态节点与关联业务单号（SSE 流式推送推迟至 V10 统一实现）。
 - **边界与约束**：
-  - 每次会话启动时先验证对应数据库用户存在，异常断开不损坏已落盘 Checkpoint。
+  - 每次会话启动时验证对应数据库用户存在。调用 V02 工具时从认证会话注入 `ToolContext.actor_user_id`，恢复会话后同样校验归属。异常断开不损坏已落盘 Checkpoint。
 
 ---
 
