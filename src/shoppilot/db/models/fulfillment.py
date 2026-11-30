@@ -50,6 +50,8 @@ class AfterSales(Timestamps, Base):
     after_sales_type: Mapped[str]
     refund_cents: Mapped[int]
     shipping_refund_cents: Mapped[int] = mapped_column(default=0, server_default="0")
+    # NULL on a legacy cash-only case means its application-time quote is unknown.
+    full_line_refund: Mapped[bool | None]
     reason_code: Mapped[str] = mapped_column(default="OTHER", server_default="OTHER")
     reason: Mapped[str] = mapped_column(default="", server_default="")
     target_sku_id: Mapped[str | None] = mapped_column(

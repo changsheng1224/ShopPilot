@@ -12,6 +12,7 @@ from sqlalchemy import URL
 
 from shoppilot.config import Settings
 from shoppilot.contracts.common import MutationResult
+from shoppilot.contracts.config import load_policy_config
 from shoppilot.contracts.dto import AfterSalesStatus, SkuDetailDTO
 from shoppilot.contracts.errors import ErrorCode
 from shoppilot.contracts.policy import RefundQuote
@@ -85,6 +86,23 @@ def _refunds(ctx: ToolContext) -> None:
             )
         )
         _expect((quote.max_refundable_cents, quote.shipping_refund_cents), (goods, freight))
+        if item == "bundle-c":
+            eligibility = _facts(
+                ctx,
+                "check_after_sales_eligibility",
+                order_id="bundle",
+                item_id=item,
+                action_type="RETURN_REFUND",
+                reason_code="DAMAGED",
+            )
+            _expect(
+                (eligibility["decision"], eligibility["policy_rule_id"]),
+                ("require_human", "REFUND_ABOVE_LIMIT"),
+            )
+            # This isolated price-conservation scenario also exercises a configured 250-yuan cap.
+            ctx = replace(
+                ctx, policy=load_policy_config().model_copy(update={"auto_refund_max_cents": 25000})
+            )
         receipt = MutationResult.model_validate(
             _facts(
                 ctx,

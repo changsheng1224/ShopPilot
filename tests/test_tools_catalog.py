@@ -285,7 +285,7 @@ def test_exchange_eligibility_before_write(
     [
         ("PAID", "REFUND_ONLY", 9999, False),
         ("PAID", "REFUND_ONLY", 10000, True),
-        ("DELIVERED", "REFUND_ONLY", 10000, False),
+        ("DELIVERED", "REFUND_ONLY", 10000, True),
         ("DELIVERED", "RETURN_REFUND", 10000, True),
     ],
 )
