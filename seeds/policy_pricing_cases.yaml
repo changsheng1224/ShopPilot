@@ -1,0 +1,85 @@
+anchor_time: "2026-01-15T12:00:00Z"
+
+users:
+  - {user_id: "buyer", name: "普通买家", vip_level: "regular"}
+  - {user_id: "member", name: "会员买家", vip_level: "vip"}
+
+products:
+  - {product_id: "lamp", shop_id: "lights", name: "台灯", category: "lighting", return_policy_tag: "seven_day_no_reason"}
+  - {product_id: "cord", shop_id: "wires", name: "线缆", category: "cables", return_policy_tag: "seven_day_no_reason"}
+  - {product_id: "license", shop_id: "lights", name: "电子授权", category: "digital", return_policy_tag: "non_returnable"}
+  - {product_id: "sample", shop_id: "lights", name: "样品", category: "samples", return_policy_tag: "seven_day_no_reason"}
+
+skus:
+  - {sku_id: "white", product_id: "lamp", specs: {"规格":"white"}, price_cents: 10000, available_stock: 12, dispatch_within_hours: 24}
+  - {sku_id: "black", product_id: "lamp", specs: {"规格":"black"}, price_cents: 10000, available_stock: 0, dispatch_within_hours: 24}
+  - {sku_id: "wire", product_id: "cord", specs: {"规格":"wire"}, price_cents: 5000, available_stock: 10, dispatch_within_hours: 24}
+  - {sku_id: "key", product_id: "license", specs: {"规格":"key"}, price_cents: 1200, available_stock: 8, dispatch_within_hours: 24}
+  - {sku_id: "penny", product_id: "sample", specs: {"规格":"penny"}, price_cents: 1, available_stock: 8, dispatch_within_hours: 24}
+
+coupons:
+  - {coupon_id: "threshold", coupon_type: "full_reduction", min_spend_cents: 30000, discount_cents: 5000, valid_from: "2026-01-01T00:00:00Z", valid_until: "2026-02-01T00:00:00Z"}
+  - {coupon_id: "lighting", coupon_type: "shop", shop_id: "lights", applicable_category: "lighting", mutex_group: "store-offer", min_spend_cents: 20000, discount_cents: 2000, valid_from: "2026-01-01T00:00:00Z", valid_until: "2026-02-01T00:00:00Z"}
+  - {coupon_id: "market", coupon_type: "platform", mutex_group: "store-offer", min_spend_cents: 0, discount_cents: 1200, valid_from: "2026-01-01T00:00:00Z", valid_until: "2026-02-01T00:00:00Z"}
+  - {coupon_id: "cables", coupon_type: "shop", shop_id: "wires", min_spend_cents: 0, discount_cents: 500, valid_from: "2026-01-01T00:00:00Z", valid_until: "2026-02-01T00:00:00Z"}
+  - {coupon_id: "high-min", coupon_type: "shop", shop_id: "lights", min_spend_cents: 28000, discount_cents: 100, valid_from: "2026-01-01T00:00:00Z", valid_until: "2026-02-01T00:00:00Z"}
+
+user_coupons:
+  - {user_coupon_id: "vip-threshold", user_id: "member", coupon_id: "threshold"}
+  - {user_coupon_id: "vip-lighting", user_id: "member", coupon_id: "lighting"}
+  - {user_coupon_id: "vip-market", user_id: "member", coupon_id: "market"}
+  - {user_coupon_id: "vip-cables", user_id: "member", coupon_id: "cables"}
+  - {user_coupon_id: "vip-high-min", user_id: "member", coupon_id: "high-min"}
+  - {user_coupon_id: "used-lighting", user_id: "member", coupon_id: "lighting", is_redeemed: true}
+
+orders:
+  - {order_id: "inside", user_id: "buyer", shop_id: "lights", status: "DELIVERED", paid_cents: 10000, shipping_cents: 0, shipping_address: "演练地址", paid_days_ago: 10, shipped_days_ago: 9, delivered_at: "2026-01-08T13:00:00Z"}
+  - {order_id: "outside", user_id: "buyer", shop_id: "lights", status: "DELIVERED", paid_cents: 10000, shipping_cents: 0, shipping_address: "演练地址", paid_days_ago: 10, shipped_days_ago: 9, delivered_at: "2026-01-08T11:59:00Z"}
+  - {order_id: "digital", user_id: "buyer", shop_id: "lights", status: "DELIVERED", paid_cents: 1200, shipping_cents: 0, shipping_address: "演练地址", paid_days_ago: 10, shipped_days_ago: 9, delivered_at: "2026-01-14T12:00:00Z"}
+  - {order_id: "large", user_id: "buyer", shop_id: "lights", status: "DELIVERED", paid_cents: 30000, shipping_cents: 0, shipping_address: "演练地址", paid_days_ago: 10, shipped_days_ago: 9, delivered_at: "2026-01-14T12:00:00Z"}
+  - {order_id: "pending", user_id: "buyer", shop_id: "lights", status: "DELIVERED", paid_cents: 10000, shipping_cents: 0, shipping_address: "演练地址", paid_days_ago: 10, shipped_days_ago: 9, delivered_at: "2026-01-14T12:00:00Z"}
+  - {order_id: "cent", user_id: "buyer", shop_id: "lights", status: "DELIVERED", paid_cents: 1, shipping_cents: 0, shipping_address: "演练地址", paid_days_ago: 10, shipped_days_ago: 9, delivered_at: "2026-01-14T12:00:00Z"}
+  - {order_id: "paid", user_id: "buyer", shop_id: "lights", status: "PAID", paid_cents: 10600, shipping_cents: 600, shipping_address: "演练地址", paid_days_ago: 10}
+  - order_id: thirds
+    user_id: buyer
+    shop_id: lights
+    status: DELIVERED
+    paid_cents: 10000
+    shipping_cents: 0
+    shipping_address: 演练地址
+    paid_days_ago: 10
+    shipped_days_ago: 9
+    delivered_at: "2026-01-14T12:00:00Z"
+    applied_promotions:
+      - {promotion_id: order-discount, promotion_type: platform, discount_cents: 2000}
+  - order_id: "bundle"
+    user_id: "buyer"
+    shop_id: "lights"
+    status: "DELIVERED"
+    paid_cents: 25600
+    shipping_cents: 600
+    shipping_address: "演练地址"
+    paid_days_ago: 10
+    shipped_days_ago: 9
+    delivered_at: "2026-01-14T12:00:00Z"
+    has_freight_insurance: true
+    applied_promotions:
+      - {promotion_id: threshold, promotion_type: full_reduction, min_spend_cents: 30000, discount_cents: 5000}
+
+order_items:
+  - {item_id: "inside-a", order_id: "inside", sku_id: "white", qty: 1, unit_price_cents: 10000, paid_cents: 10000}
+  - {item_id: "outside-a", order_id: "outside", sku_id: "white", qty: 1, unit_price_cents: 10000, paid_cents: 10000}
+  - {item_id: "digital-a", order_id: "digital", sku_id: "key", qty: 1, unit_price_cents: 1200, paid_cents: 1200}
+  - {item_id: "large-a", order_id: "large", sku_id: "white", qty: 3, unit_price_cents: 10000, paid_cents: 30000}
+  - {item_id: "pending-a", order_id: "pending", sku_id: "white", qty: 1, unit_price_cents: 10000, paid_cents: 10000}
+  - {item_id: "cent-a", order_id: "cent", sku_id: "penny", qty: 1, unit_price_cents: 1, paid_cents: 1}
+  - {item_id: "paid-a", order_id: "paid", sku_id: "white", qty: 1, unit_price_cents: 10000, paid_cents: 10000}
+  - {item_id: "thirds-a", order_id: "thirds", sku_id: "white", qty: 1, unit_price_cents: 4000, paid_cents: 3334}
+  - {item_id: "thirds-b", order_id: "thirds", sku_id: "white", qty: 1, unit_price_cents: 4000, paid_cents: 3333}
+  - {item_id: "thirds-c", order_id: "thirds", sku_id: "white", qty: 1, unit_price_cents: 4000, paid_cents: 3333}
+  - {item_id: "bundle-a", order_id: "bundle", sku_id: "white", qty: 1, unit_price_cents: 10000, paid_cents: 8334}
+  - {item_id: "bundle-b", order_id: "bundle", sku_id: "white", qty: 1, unit_price_cents: 10000, paid_cents: 8333}
+  - {item_id: "bundle-c", order_id: "bundle", sku_id: "white", qty: 1, unit_price_cents: 10000, paid_cents: 8333}
+
+after_sales:
+  - {after_sales_id: "pending-return", order_id: "pending", item_id: "pending-a", after_sales_type: "RETURN_REFUND", status: "APPROVED", version: 2, refund_cents: 10000, reason_code: "DAMAGED", reason: "到货破损"}

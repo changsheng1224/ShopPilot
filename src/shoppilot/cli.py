@@ -1,0 +1,232 @@
+"""Offline acceptance checks for the bundled commerce scenario."""
+
+import argparse
+import json
+from collections.abc import Callable, Sequence
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import perf_counter
+
+from sqlalchemy import URL
+
+from shoppilot.config import Settings
+from shoppilot.contracts.common import MutationResult
+from shoppilot.contracts.dto import AfterSalesStatus, SkuDetailDTO
+from shoppilot.contracts.errors import ErrorCode
+from shoppilot.contracts.policy import RefundQuote
+from shoppilot.contracts.pricing import CheckoutDraft
+from shoppilot.db.migrations import upgrade_head
+from shoppilot.db.seeder import BuiltinSeed, builtin_seed_path, reset_and_load_seed
+from shoppilot.db.session import SessionLocal, create_db_engine
+from shoppilot.db.snapshot import export_db_snapshot
+from shoppilot.services.mutations import advance_after_sales_status
+from shoppilot.services.queries_orders import get_order_detail
+from shoppilot.tools import ToolContext, invoke_tool
+
+
+def _expect(actual: object, expected: object) -> None:
+    if actual != expected:
+        raise ValueError(f"Expected {expected!r}, got {actual!r}")
+
+
+def _facts(ctx: ToolContext, tool: str, **args: object) -> dict[str, object]:
+    result = invoke_tool(ctx, tool, args)
+    if not result.ok:
+        raise ValueError(f"{tool}: {result.error_code} {result.policy_notice}")
+    return result.facts
+
+
+def _window(ctx: ToolContext) -> None:
+    for order, reason, expected in (
+        ("inside", "NO_REASON", "allow"),
+        ("outside", "NO_REASON", "deny"),
+        ("outside", "DAMAGED", "require_human"),
+    ):
+        facts = _facts(
+            ctx,
+            "check_after_sales_eligibility",
+            order_id=order,
+            item_id=order + "-a",
+            action_type="RETURN_REFUND",
+            reason_code=reason,
+        )
+        _expect(facts["decision"], expected)
+
+
+def _discounts(ctx: ToolContext) -> None:
+    facts = _facts(
+        replace(ctx, actor_user_id="member"),
+        "prepare_checkout_draft",
+        user_id="member",
+        items=[{"sku_id": "white", "qty": 3}],
+    )
+    quote = CheckoutDraft.model_validate(facts).quote
+    _expect(
+        (quote.final_payable_cents, set(quote.selected_coupon_ids)),
+        (21850, {"vip-threshold", "vip-lighting"}),
+    )
+
+
+def _refunds(ctx: ToolContext) -> None:
+    steps: tuple[AfterSalesStatus, ...] = ("APPROVED", "RETURNING", "RECEIVED", "REFUNDED")
+    for item, goods, freight in (
+        ("bundle-a", 5000, 0),
+        ("bundle-b", 10000, 0),
+        ("bundle-c", 10000, 600),
+    ):
+        quote = RefundQuote.model_validate(
+            _facts(
+                ctx,
+                "calculate_refund_quote",
+                order_id="bundle",
+                item_ids=[item],
+                reason_code="DAMAGED",
+            )
+        )
+        _expect((quote.max_refundable_cents, quote.shipping_refund_cents), (goods, freight))
+        receipt = MutationResult.model_validate(
+            _facts(
+                ctx,
+                "create_after_sales_request",
+                order_id="bundle",
+                item_id=item,
+                after_sales_type="RETURN_REFUND",
+                reason_code="DAMAGED",
+                reason="损坏",
+                refund_cents=goods,
+                shipping_refund_cents=freight,
+                idempotency_key=item,
+                expected_order_version=quote.order_version,
+                quote=quote.model_dump(mode="json"),
+            )
+        )
+        for version, status in enumerate(steps, 1):
+            advance_after_sales_status(
+                ctx.session,
+                after_sales_id=receipt.entity_id,
+                expected_version=version,
+                target_status=status,
+                idempotency_key=f"{item}-{status}",
+                return_tracking_no=item if status == "RETURNING" else None,
+            )
+    order = get_order_detail(ctx.session, "bundle")
+    if order is None:
+        raise ValueError("Settled order missing.")
+    _expect(
+        (
+            sum(i.refunded_cents for i in order.items),
+            sum(a.shipping_refund_cents for a in order.after_sales if a.refund_id),
+        ),
+        (25000, 600),
+    )
+
+
+def _write_guard(ctx: ToolContext) -> None:
+    before = export_db_snapshot(ctx.session, include_idempotency=True)
+    quote = _facts(
+        ctx,
+        "calculate_refund_quote",
+        order_id="outside",
+        item_ids=["outside-a"],
+        reason_code="NO_REASON",
+    )
+    result = invoke_tool(
+        ctx,
+        "create_after_sales_request",
+        {
+            "order_id": "outside",
+            "item_id": "outside-a",
+            "expected_order_version": 1,
+            "after_sales_type": "RETURN_REFUND",
+            "reason_code": "NO_REASON",
+            "reason": "退货",
+            "idempotency_key": "late",
+            "quote": quote,
+            "refund_cents": 10000,
+        },
+    )
+    _expect(
+        (result.ok, result.error_code, result.facts.get("policy_rule_id")),
+        (False, ErrorCode.INVALID_STATE, "RETURN_WINDOW_EXPIRED"),
+    )
+    if export_db_snapshot(ctx.session, include_idempotency=True) != before:
+        raise ValueError("Denied request changed the business database or its receipts.")
+
+
+def _stock(ctx: ToolContext) -> None:
+    sku = SkuDetailDTO.model_validate(_facts(ctx, "get_sku_stock_and_price", sku_id="black"))
+    _expect(
+        (sku.available_stock, [s.sku_id for s in sku.alternatives if s.available_stock]),
+        (0, ["white"]),
+    )
+
+
+_CHECKS: tuple[tuple[str, Callable[[ToolContext], None]], ...] = (
+    ("T-V02-01", _window),
+    ("T-V02-02", _discounts),
+    ("T-V02-03", _refunds),
+    ("T-V02-04", _write_guard),
+    ("T-V02-05", _stock),
+)
+
+
+def _run_checks(ctx: ToolContext) -> list[dict[str, object]]:
+    results: list[dict[str, object]] = []
+    for name, check in _CHECKS:
+        try:
+            check(ctx)
+        except Exception as exc:
+            ctx.session.rollback()
+            results.append({"id": name, "passed": False, "error": f"{type(exc).__name__}: {exc}"})
+        else:
+            results.append({"id": name, "passed": True})
+    return results
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="shoppilot-cli")
+    parser.add_argument("command", choices=["verify-policies"])
+    parser.parse_args(argv)
+    start = perf_counter()
+    results: list[dict[str, object]] = []
+    error: str | None = None
+    try:
+        with TemporaryDirectory(prefix="shoppilot-verify-") as temporary:
+            url = URL.create(
+                "sqlite", database=str(Path(temporary) / "verify.db")
+            ).render_as_string()
+            settings = Settings(_env_file=None, env="test", db_url=url, echo_sql=False)
+            upgrade_head(url)
+            engine = create_db_engine(url)
+            try:
+                with SessionLocal(bind=engine) as session:
+                    seed = reset_and_load_seed(
+                        session, builtin_seed_path(BuiltinSeed.POLICY_PRICING), settings
+                    )
+                    ctx = ToolContext(session, now=seed.anchor_time, actor_user_id="buyer")
+                    results = _run_checks(ctx)
+            finally:
+                engine.dispose()
+    except Exception as exc:
+        # Setup and cleanup failures must also reach automation as JSON and a failed exit.
+        error = f"{type(exc).__name__}: {exc}"
+    passed = sum(row["passed"] is True for row in results)
+    total = len(_CHECKS)
+    print(
+        json.dumps(
+            {
+                "checks": results,
+                "passed": passed,
+                "total": total,
+                "pass_rate": passed / total,
+                "elapsed_ms": round((perf_counter() - start) * 1000, 2),
+                "error": error,
+            }
+        )
+    )
+    return int(error is not None or passed != total)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

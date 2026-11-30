@@ -4,6 +4,7 @@ import argparse
 import json
 from collections.abc import Mapping
 from datetime import datetime
+from enum import StrEnum
 from importlib.resources import files
 from pathlib import Path
 
@@ -74,12 +75,21 @@ def reset_and_load_seed(
     return result
 
 
-def demo_seed_path() -> Path:
-    packaged = files("shoppilot").joinpath("seeds", "demo_base.yaml")
+class BuiltinSeed(StrEnum):
+    DEMO = "demo_base.yaml"
+    POLICY_PRICING = "policy_pricing_cases.yaml"
+
+
+def builtin_seed_path(seed: BuiltinSeed) -> Path:
+    packaged = files("shoppilot").joinpath("seeds", seed.value)
     if isinstance(packaged, Path) and packaged.is_file():
         return packaged
     # Poetry editable installs keep the seed at the project root.
-    return Path(__file__).resolve().parents[3] / "seeds" / "demo_base.yaml"
+    return Path(__file__).resolve().parents[3] / "seeds" / seed.value
+
+
+def demo_seed_path() -> Path:
+    return builtin_seed_path(BuiltinSeed.DEMO)
 
 
 def main() -> None:

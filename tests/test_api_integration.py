@@ -95,6 +95,7 @@ def test_bad_query_returns_structured_validation_error(client: TestClient, route
         {},
         {"seed_file": "other.yaml"},
         {"seed_file": "samples/demo_base.yaml"},
+        {"seed_file": "../seeds/policy_pricing_cases.yaml"},
         {"seed_file": "demo_base.yaml", "extra": True},
     ],
 )
@@ -102,6 +103,16 @@ def test_reset_only_accepts_the_named_fixture(client: TestClient, body: dict[str
     response = client.post(RESET, json=body)
     assert response.status_code == 422 and response.json()["error_code"] == "VALIDATION_ERROR"
     assert client.get("/api/debug/products").json() == []
+
+
+def test_switch_between_bundled_scenarios(client: TestClient) -> None:
+    seed = {"seed_file": "policy_pricing_cases.yaml"}
+    first = client.post(RESET, json=seed)
+    assert first.status_code == 200
+    assert client.get("/api/debug/orders/bundle").json()["paid_cents"] == 25600
+    assert client.post(RESET, json=SEED).status_code == 200
+    assert client.get("/api/debug/orders/bundle").status_code == 404
+    assert client.post(RESET, json=seed).json()["db_state_hash"] == first.json()["db_state_hash"]
 
 
 def test_production_refuses_reset_before_opening_database(tmp_db_url: str) -> None:
