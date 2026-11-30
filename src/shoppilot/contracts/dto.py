@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import Field, StrictInt
+from pydantic import Field, StrictInt, field_validator
 
 from shoppilot.contracts.common import Cents, Identifier, ReadModel
 
@@ -28,6 +28,19 @@ class SkuDTO(ReadModel):
     price_cents: Cents
     available_stock: Count
     frozen_stock: Count
+    specs: tuple[tuple[str, str], ...] = ()
+    dispatch_within_hours: Count | None = None
+
+    @field_validator("specs", mode="before")
+    @classmethod
+    def immutable_specs(cls, value: object) -> object:
+        if isinstance(value, dict):
+            return tuple(sorted(value.items()))
+        return value
+
+
+class SkuDetailDTO(SkuDTO):
+    alternatives: tuple[SkuDTO, ...]
 
 
 class ProductDTO(ReadModel):
@@ -50,6 +63,12 @@ class CouponDTO(ReadModel):
     mutex_group: str | None = None
 
 
+class UserCouponDTO(CouponDTO):
+    user_coupon_id: Identifier
+    shop_id: Identifier | None
+    is_redeemed: bool
+
+
 class OrderItemDTO(ReadModel):
     item_id: Identifier
     sku_id: Identifier
@@ -60,7 +79,7 @@ class OrderItemDTO(ReadModel):
 
 
 class TrackingEventDTO(ReadModel):
-    occurred_at: datetime
+    occurred_at: datetime | None = None
     description: str
 
 
@@ -85,6 +104,15 @@ class AfterSalesDTO(ReadModel):
     refund_id: Identifier | None = None
 
 
+class OrderSummaryDTO(ReadModel):
+    order_id: Identifier
+    user_id: Identifier
+    shop_id: Identifier
+    status: OrderStatus
+    paid_cents: Cents
+    created_at: datetime
+
+
 class OrderDetailDTO(ReadModel):
     order_id: Identifier
     user_id: Identifier
@@ -95,6 +123,10 @@ class OrderDetailDTO(ReadModel):
     shipping_address: str
     has_freight_insurance: bool
     version: Count
+    created_at: datetime | None = None
+    paid_at: datetime | None = None
+    shipped_at: datetime | None = None
+    delivered_at: datetime | None = None
     items: tuple[OrderItemDTO, ...]
     shipments: tuple[ShipmentDTO, ...]
     after_sales: tuple[AfterSalesDTO, ...]
