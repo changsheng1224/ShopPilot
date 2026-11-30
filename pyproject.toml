@@ -14,7 +14,11 @@ dependencies = [
 ]
 
 [tool.poetry]
-packages = [{ include = "shoppilot", from = "src" }]
+packages = [
+    { include = "shoppilot", from = "src" },
+    { include = "alembic", to = "shoppilot/db" },
+]
+include = [{ path = "alembic.ini", format = "sdist" }]
 
 [tool.poetry.group.dev.dependencies]
 pytest = ">=8,<10"

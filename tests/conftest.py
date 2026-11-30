@@ -3,8 +3,11 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
-from sqlalchemy import URL, create_engine
+from sqlalchemy import URL
 from sqlalchemy.orm import Session
+
+from shoppilot.db.migrations import upgrade_head
+from shoppilot.db.session import SessionLocal, create_db_engine
 
 
 @pytest.fixture
@@ -14,9 +17,10 @@ def tmp_db_url(tmp_path: Path) -> str:
 
 @pytest.fixture
 def db_session(tmp_db_url: str) -> Iterator[Session]:
-    engine = create_engine(tmp_db_url)
+    upgrade_head(tmp_db_url)
+    engine = create_db_engine(tmp_db_url)
     try:
-        with Session(engine) as session:
+        with SessionLocal(bind=engine) as session:
             yield session
     finally:
         engine.dispose()

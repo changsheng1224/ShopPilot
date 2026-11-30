@@ -3,9 +3,12 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import select
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
+
+from shoppilot.db.models import Order, User
+from shoppilot.db.session import create_db_engine
 
 
 @pytest.fixture
@@ -21,15 +24,29 @@ def removable_db(tmp_db_url: str) -> Iterator[None]:
 def test_same_record_is_isolated_between_cases(
     marker: str, removable_db: None, db_session: Session, tmp_db_url: str
 ) -> None:
-    db_session.execute(text("CREATE TABLE records (id TEXT PRIMARY KEY, marker TEXT)"))
-    db_session.execute(text("INSERT INTO records VALUES ('order-1', :marker)"), {"marker": marker})
+    db_session.add(User(user_id="buyer", name="Buyer", vip_level="standard"))
+    db_session.flush()
+    db_session.add(
+        Order(
+            order_id="order-1",
+            user_id="buyer",
+            shop_id="shop",
+            paid_cents=100,
+            shipping_cents=0,
+            shipping_address=marker,
+            status="PAID",
+        )
+    )
     db_session.commit()
 
-    reader = create_engine(tmp_db_url)
+    reader = create_db_engine(tmp_db_url)
     try:
-        with reader.connect() as connection:
+        with Session(reader) as independent:
             assert (
-                connection.scalar(text("SELECT marker FROM records WHERE id='order-1'")) == marker
+                independent.scalars(
+                    select(Order.shipping_address).where(Order.order_id == "order-1")
+                ).one()
+                == marker
             )
     finally:
         reader.dispose()

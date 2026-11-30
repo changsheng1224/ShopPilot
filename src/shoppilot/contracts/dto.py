@@ -46,6 +46,7 @@ class CouponDTO(ReadModel):
     valid_from: datetime
     valid_until: datetime
     discount_cents: Cents | None = None
+    pay_rate_bps: Annotated[StrictInt, Field(ge=0, le=10_000)] | None = None
     mutex_group: str | None = None
 
 
