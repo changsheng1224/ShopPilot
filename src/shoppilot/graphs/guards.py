@@ -1,13 +1,20 @@
 """Pure transition guards over JSON fields owned by the server-side checkpoint."""
 
-import hashlib
 import json
 from collections.abc import Mapping
-from typing import Annotated, Literal, TypedDict
+from typing import TypedDict
 
-from pydantic import Field, ValidationError
+from pydantic import ValidationError
 
-from shoppilot.contracts.common import Cents, Identifier, ReadModel
+from shoppilot.contracts.confirmation import (
+    PROPOSAL_SCHEMAS as PROPOSAL_SCHEMAS,
+)
+from shoppilot.contracts.confirmation import (
+    build_idempotency_key as build_idempotency_key,
+)
+from shoppilot.contracts.confirmation import (
+    confirmation_business_args,
+)
 from shoppilot.contracts.fsm import (
     AfterSalesIntent,
     ConfirmationChanges,
@@ -39,58 +46,6 @@ class GuardState(TypedDict, total=False):
     refund_quote: dict[str, object] | None
     confirmation_snapshot: dict[str, object] | None
     user_confirmed: bool
-
-
-class AddressProposal(ReadModel):
-    order_id: Identifier
-    new_address: Identifier
-
-
-class ClaimProposal(ReadModel):
-    order_id: Identifier
-    item_id: Identifier
-    reason: Identifier
-    reason_code: ReasonCode
-    refund_cents: Cents
-    shipping_refund_cents: Cents
-
-
-class ReturnProposal(ClaimProposal):
-    after_sales_type: Literal["RETURN_REFUND"]
-
-
-class RefundOnlyProposal(ClaimProposal):
-    after_sales_type: Literal["REFUND_ONLY"]
-
-
-class ExchangeProposal(ClaimProposal):
-    after_sales_type: Literal["EXCHANGE"]
-    target_sku_id: Identifier
-    refund_cents: Annotated[Cents, Field(le=0)]
-    shipping_refund_cents: Annotated[Cents, Field(le=0)]
-
-
-PROPOSAL_SCHEMAS: dict[AfterSalesIntent, type[ReadModel]] = {
-    "RETURN_REFUND": ReturnProposal,
-    "REFUND_ONLY": RefundOnlyProposal,
-    "EXCHANGE": ExchangeProposal,
-    "CHANGE_ADDRESS": AddressProposal,
-}
-
-
-def build_idempotency_key(
-    session_id: str,
-    order_id: str,
-    item_id: str | None,
-    action_type: AfterSalesIntent,
-    confirm_turn_id: int,
-) -> str:
-    wire = json.dumps(
-        [session_id, order_id, item_id, action_type, confirm_turn_id],
-        ensure_ascii=False,
-        separators=(",", ":"),
-    )
-    return hashlib.sha256(wire.encode("utf-8")).hexdigest()
 
 
 def can_enter_check_eligibility(state: GuardState) -> bool:
@@ -233,9 +188,7 @@ def confirmed_mutation_args(
     if current.model_copy(update={"confirm_turn_id": turn}) != snapshot:
         return None
     args = proposal.model_dump()
-    expected = snapshot.model_dump()
-    expected["after_sales_type"] = snapshot.intent
-    if any(value != expected[key] for key, value in args.items()):
+    if args != confirmation_business_args(snapshot):
         return None
     args["idempotency_key"] = build_idempotency_key(
         session_id, snapshot.order_id, snapshot.item_id, snapshot.intent, turn

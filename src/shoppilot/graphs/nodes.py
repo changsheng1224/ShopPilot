@@ -6,13 +6,12 @@ from typing import assert_never
 from pydantic import ValidationError
 
 from shoppilot.contracts.common import MutationResult
+from shoppilot.contracts.confirmation import build_idempotency_key, confirmation_business_args
 from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
 from shoppilot.contracts.fsm import ConfirmationChanges, ConfirmationDecision, ConfirmationSnapshot
 from shoppilot.contracts.policy import EligibilityResult, RefundQuote
 from shoppilot.contracts.tools import ToolResult
 from shoppilot.graphs.guards import (
-    PROPOSAL_SCHEMAS,
-    build_idempotency_key,
     can_enter_execute_mutation,
     prepare_confirmation_snapshot,
 )
@@ -79,12 +78,6 @@ def _init(visit: Visit) -> None:
     apply_changes(visit.state, hints)
 
 
-def _business_args(snapshot: ConfirmationSnapshot) -> dict[str, object]:
-    values = snapshot.model_dump()
-    values["after_sales_type"] = snapshot.intent
-    return {name: values[name] for name in PROPOSAL_SCHEMAS[snapshot.intent].model_fields}
-
-
 def _recheck(visit: Visit) -> None:
     visit.state.update(
         AfterSalesState(
@@ -109,7 +102,7 @@ def _confirm(visit: Visit) -> None:
         return
     answer = visit.ask(
         "判断买家最新一句是否明确确认当前卡片。改动任何字段为 modify；不明确时 clarify。",
-        _business_args(snapshot),
+        confirmation_business_args(snapshot),
         ConfirmationDecision,
     )
     if answer.tool_calls:
@@ -133,7 +126,7 @@ def _confirm(visit: Visit) -> None:
             update={"confirm_turn_id": state["turn_index"]}
         ).model_dump(mode="json")
         state["user_confirmed"] = True
-        if can_enter_execute_mutation(state, _business_args(snapshot)):
+        if can_enter_execute_mutation(state, confirmation_business_args(snapshot)):
             state["fsm_state"] = "EXECUTE_MUTATION"
             visit.event = "confirm"
         else:
@@ -204,7 +197,9 @@ def _execute(visit: Visit) -> None:
     card = ConfirmationSnapshot.model_validate(state.get("confirmation_snapshot"), strict=True)
     pending = state.get("pending_proposal")
     if pending is None:
-        answer = visit.ask("仅提交一个匹配已确认业务字段的工具调用。", _business_args(card))
+        answer = visit.ask(
+            "仅提交一个匹配已确认业务字段的工具调用。", confirmation_business_args(card)
+        )
         calls = answer.tool_calls
         if (
             len(calls) == 1
