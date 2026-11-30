@@ -69,7 +69,7 @@ class Visit:
     def ask(
         self, instruction: str, facts: object, schema: type[BaseModel] | None = None
     ) -> AssistantReply:
-        return self.model.bind_tools(self.specs).invoke(
+        return self.model.bind_tools(() if schema else self.specs).invoke(
             [
                 ("system", instruction),
                 (
@@ -85,18 +85,19 @@ class Visit:
 
     def dispatch(self, calls: Sequence[ToolCallProposal]) -> ToolResult:
         result = self.binder.execute_in_state(self.state, self.context, calls)
+        if not calls:
+            self.calls.append(ToolCallTrace(args={}, result=result))
         for call in calls:
             self.calls.append(ToolCallTrace(args=call.args, result=result))
         return result
 
     def read_budget(self) -> int:
         used = sum(
-            c.result.risk_level == "read"
+            len(node.calls)
             for node in self.previous
             if node.fsm_state in ("IDENTIFY_ORDER", "CHECK_ELIGIBILITY")
-            for c in node.calls
         )
-        return self.limit - used - sum(c.result.risk_level == "read" for c in self.calls)
+        return self.limit - used - len(self.calls)
 
     def wait(self, reply: str, event: str | None = None) -> None:
         self.event = event

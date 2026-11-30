@@ -204,13 +204,7 @@ def _execute(visit: Visit) -> None:
     card = ConfirmationSnapshot.model_validate(state.get("confirmation_snapshot"), strict=True)
     pending = state.get("pending_proposal")
     if pending is None:
-        try:
-            answer = visit.ask("仅提交一个匹配已确认业务字段的工具调用。", _business_args(card))
-        except ShopPilotDomainError as exc:
-            escalate(
-                visit, {"error_code": exc.error_code.value, "explanation": "未能取得写入提案。"}
-            )
-            return
+        answer = visit.ask("仅提交一个匹配已确认业务字段的工具调用。", _business_args(card))
         calls = answer.tool_calls
         if (
             len(calls) == 1
@@ -265,8 +259,15 @@ def run_node(visit: Visit) -> AfterSalesState:
             info = visit.state.get("escalation_info")
             if not info:
                 raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "缺少需要核实的事项。")
-            reason = info.get("explanation") or info.get("policy_notice") or info.get("error_code")
-            visit.wait(f"本次申请需要人工核实：{reason}。")
+            if info.get("decision") == "require_human":
+                visit.wait(f"本次申请需要人工核实。{info['explanation']}")
+            else:
+                reason = {
+                    "WRITE_OUTCOME_UNKNOWN": "暂时无法确认申请是否已受理。",
+                    "INVALID_RECEIPT": "申请的处理结果需要复核。",
+                    "IDEMPOTENCY_CONFLICT": "本次申请与已有申请的记录不一致。",
+                }.get(str(info.get("error_code")), "申请信息需要进一步核对。")
+                visit.wait(f"{reason}本次申请需要人工核实。")
         case _:
             assert_never(visit.node)
     return visit.finish()

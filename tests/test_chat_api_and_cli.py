@@ -15,6 +15,7 @@ from pydantic import BaseModel, TypeAdapter
 from sqlalchemy.engine import make_url
 
 from shoppilot.api.app import create_app
+from shoppilot.cli import main
 from shoppilot.config import Settings
 from shoppilot.contracts.common import MutationResult
 from shoppilot.contracts.fsm import ChatResponse, ConfirmationDecision, ConfirmationSnapshot
@@ -347,4 +348,57 @@ def test_interrupted_first_turn_resumes_for_original_buyer_only(config: Settings
         assert web.post(CHAT, json={**REQUEST, "user_id": "member"}).status_code == 404
         resumed = web.post(DEBUG, json=REQUEST)
         assert resumed.is_success, resumed.text
-        assert resumed.json()["trace"]["turn_index"] == 2
+        assert resumed.json()["trace"]["turn_index"] == 1
+
+
+@pytest.mark.parametrize("interrupted", ["read", "write_proposal", "expired_write"])
+def test_retry_after_model_outage(config: Settings, interrupted: str) -> None:
+    steps = script()
+    split = 1 if interrupted == "read" else 4
+    with TestClient(create_app(config, ScriptedFakeChatModel(steps[:split]))) as web:
+        assert web.post(RESET, json=SEED).is_success
+        if interrupted != "read":
+            assert web.post(CHAT, json=REQUEST).json()["fsm_state"] == "AWAITING_USER_CONFIRM"
+        failed = web.post(CHAT, json=REQUEST if interrupted == "read" else CONFIRM)
+        assert failed.status_code == 503
+        assert web.get("/api/debug/orders/recent-delivery").json()["after_sales"] == []
+    remaining = steps[split:]
+    now = ANCHOR
+    if interrupted == "expired_write":
+        now += timedelta(hours=1)
+        remaining += steps[2:]
+    with TestClient(create_app(config, ScriptedFakeChatModel(remaining), clock=lambda: now)) as web:
+        recovered = web.post(DEBUG, json=CONFIRM).json()
+        if interrupted != "write_proposal":
+            assert recovered["fsm_state"] == "AWAITING_USER_CONFIRM"
+            assert "退货运费" in recovered["reply"]
+            assert recovered["trace"]["turn_index"] == (1 if interrupted == "read" else 2)
+            assert web.get("/api/debug/orders/recent-delivery").json()["after_sales"] == []
+            recovered = web.post(DEBUG, json=CONFIRM).json()
+        assert recovered["fsm_state"] == "SETTLED"
+        assert len(web.get("/api/debug/orders/recent-delivery").json()["after_sales"]) == 1
+
+
+def test_cli_admission_retry_and_interrupt(
+    config: Settings, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("SHOPPILOT_DB_URL", config.db_url)
+    monkeypatch.setenv("SHOPPILOT_CHECKPOINT_DB_PATH", str(config.checkpoint_db_path))
+    monkeypatch.setenv("SHOPPILOT_ENV", "test")
+    monkeypatch.setenv("SHOPPILOT_LLM_PROVIDER", "fake")
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    inputs = iter(["申请退货"])
+
+    def prompt(_: str) -> str:
+        try:
+            return next(inputs)
+        except StopIteration:
+            raise KeyboardInterrupt from None
+
+    monkeypatch.setattr("builtins.input", prompt)
+    assert main(["chat", "--user", "missing", "--scenario", "demo_base.yaml"]) == 1
+    rejected = capsys.readouterr()
+    assert "NOT_FOUND" in rejected.err and "会话 " not in rejected.out
+    assert main(["chat", "--user", "buyer", "--session", "retry"]) == 0
+    output = capsys.readouterr()
+    assert "会话 retry" in output.out and "重试" in output.err

@@ -57,6 +57,7 @@ def test_openai_requests_and_normalized_replies() -> None:
         payload = json.loads(request.content)
         assert payload["model"] == "shop-model"
         if "tools" in payload:
+            assert "response_format" not in payload
             tools = payload["tools"]
             assert [tool["function"]["name"] for tool in tools] == ["get_stock", "find_order"]
             assert tools[1]["function"]["parameters"] == ORDER.parameters
@@ -72,6 +73,8 @@ def test_openai_requests_and_normalized_replies() -> None:
             }
         else:
             assert payload["response_format"] == {"type": "json_object"}
+            assert [m["role"] for m in payload["messages"]] == ["system", "user"]
+            assert "原始要求" in payload["messages"][0]["content"]
             assert "action" in payload["messages"][0]["content"]
             message = {"content": '{"action":"cancel"}'}
         return httpx.Response(
@@ -104,8 +107,10 @@ def test_openai_requests_and_normalized_replies() -> None:
         assert reply.tool_calls == (
             ToolCallProposal(name="find_order", args={"order_id": "A"}, id="one"),
         )
+        with pytest.raises(ValueError, match="tools"):
+            lookup.invoke([("user", "取消")], response_schema=ConfirmationDecision)
         decision = lookup.bind_tools([]).invoke(
-            [("user", "取消")], response_schema=ConfirmationDecision
+            [("system", "原始要求"), ("user", "取消")], response_schema=ConfirmationDecision
         )
         assert decision.parse_structured(ConfirmationDecision).action == "cancel"
 

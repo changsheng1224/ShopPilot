@@ -193,6 +193,8 @@ def test_ambiguous_order_reentry_and_cancel(ctx: ToolContext, saver: SqliteSaver
     assert ORDER in first["reply"] and "awaiting-dispatch" in first["reply"]
     second = turn(graph, ctx, 2, "改待发货的那个")
     assert trace(second).nodes[0].fsm_state == "IDENTIFY_ORDER" and "新地址" in second["reply"]
+    assert model.recorded_calls[2].bound_tool_names == ()
+    assert "get_order_detail" in model.recorded_calls[3].bound_tool_names
     third = turn(graph, ctx, 3, "确认，但换个地址")
     assert not third["user_confirmed"] and third["fsm_state"] == "AWAITING_USER_CONFIRM"
     fourth = turn(graph, ctx, 4, "算了")
@@ -235,7 +237,15 @@ def test_shared_read_budget_and_next_turn(ctx: ToolContext, saver: SqliteSaver, 
     identify = batch(
         *([call("get_shipment_tracking", order_id="missing")] * (count - 1)), *identify.tool_calls
     )
-    model = ScriptedFakeChatModel([init, identify, eligibility, batch(eligibility.tool_calls[-1])])
+    model = ScriptedFakeChatModel(
+        [
+            init,
+            identify,
+            eligibility,
+            ScriptedStep(structured={}),
+            batch(eligibility.tool_calls[-1]),
+        ]
+    )
     graph = build_after_sales_graph(model, checkpointer=saver)
     first = turn(graph, ctx, 1, "退货")
     calls = [c for n in trace(first).nodes for c in n.calls]
@@ -279,6 +289,52 @@ def test_requote_and_reconfirm(ctx: ToolContext, saver: SqliteSaver, cause: str)
     assert any(n.event == "recheck" for n in trace(new).nodes)
     assert export_db_snapshot(ctx.session, include_idempotency=True) == before
     assert turn(graph, ctx, 3, "再次确认")["fsm_state"] == "SETTLED"
+
+
+def test_supplement_missing_exchange_target(ctx: ToolContext, saver: SqliteSaver) -> None:
+    hints, identify, eligibility = intent_steps("EXCHANGE")
+    assert hints.structured
+    initial = dict(hints.structured)
+    del initial["target_sku_id"]
+    hints = ScriptedStep(structured=initial)
+    model = ScriptedFakeChatModel(
+        [hints, identify, ScriptedStep(structured={"target_sku_id": "white"}), eligibility]
+    )
+    graph = build_after_sales_graph(model, checkpointer=saver)
+    first = turn(graph, ctx, 1, "换货")
+    assert first["fsm_state"] == "CHECK_ELIGIBILITY" and "规格" in first["reply"]
+    card = turn(graph, ctx, 2, "换白色")
+    assert card["fsm_state"] == "AWAITING_USER_CONFIRM" and "white" in card["reply"]
+    assert model.recorded_calls[2].bound_tool_names == ()
+    assert "check_after_sales_eligibility" in model.recorded_calls[3].bound_tool_names
+
+
+def test_unknown_tools_exhaust_read_budget(ctx: ToolContext, saver: SqliteSaver) -> None:
+    model = ScriptedFakeChatModel(
+        [intent_steps("EXCHANGE")[0], *([batch(call("find_order"))] * 7)]
+    )
+    state = turn(build_after_sales_graph(model, checkpointer=saver), ctx, 1, "换货")
+    assert trace(state).nodes[-1].event == "tool_budget_exhausted"
+    calls = [c for node in trace(state).nodes for c in node.calls]
+    assert len(calls) == 6 and all(c.result.error_code == ErrorCode.NOT_FOUND for c in calls)
+
+
+def test_absent_write_proposal_is_audited(ctx: ToolContext, saver: SqliteSaver) -> None:
+    model = ScriptedFakeChatModel(
+        [
+            *intent_steps("EXCHANGE"),
+            ScriptedStep(structured={"action": "confirm"}),
+            ScriptedStep(text="申请已提交"),
+        ]
+    )
+    graph = build_after_sales_graph(model, checkpointer=saver)
+    turn(graph, ctx, 1, "换货")
+    before = export_db_snapshot(ctx.session, include_idempotency=True)
+    state = turn(graph, ctx, 2, "确认")
+    assert state["fsm_state"] == "ESCALATED" and "人工" in state["reply"]
+    assert "提案" not in state["reply"]
+    assert trace(state).nodes[-2].calls[0].result.error_code == ErrorCode.VALIDATION_ERROR
+    assert export_db_snapshot(ctx.session, include_idempotency=True) == before
 
 
 def test_policy_denial_retains_rule_in_trace(ctx: ToolContext, saver: SqliteSaver) -> None:
@@ -343,6 +399,10 @@ def test_write_failure_routes_and_terminal_evidence(
         assert trace(result).nodes[-1].event == "deny"
     else:
         assert result["fsm_state"] == "ESCALATED" and not result["user_confirmed"]
+        info = result["escalation_info"]
+        assert info
+        if info.get("error_code"):
+            assert str(info["error_code"]) not in result["reply"]
         again = turn(graph, ctx, 3, "处理好了吗")
         assert (
             again["escalation_info"] == result["escalation_info"]
@@ -398,6 +458,8 @@ def test_committed_write_resumes_without_model_or_new_authorization(
         (100, None, (100, 0)),
         (None, 0, (10000, 0)),
         (0, None, (0, 600)),
+        (100, 100, None),
+        (None, 601, None),
     ],
 )
 def test_card_preserves_explicit_amounts_and_defaults_from_quote(
@@ -405,7 +467,7 @@ def test_card_preserves_explicit_amounts_and_defaults_from_quote(
     saver: SqliteSaver,
     goods: int | None,
     shipping: int | None,
-    expected: tuple[int, int],
+    expected: tuple[int, int] | None,
 ) -> None:
     reset_and_load_seed(
         ctx.session, builtin_seed_path(BuiltinSeed.POLICY_PRICING), Settings(env="test")
@@ -446,6 +508,10 @@ def test_card_preserves_explicit_amounts_and_defaults_from_quote(
         ]
     )
     state = turn(build_after_sales_graph(model, checkpointer=saver), ctx, 1, "申请仅退款")
+    if expected is None:
+        assert state["fsm_state"] == "CHECK_ELIGIBILITY" and not state.get("confirmation_snapshot")
+        assert "原运费" in state["reply"] and ("0 分" if goods else "600 分") in state["reply"]
+        return
     card = state["confirmation_snapshot"]
     assert card and (card["refund_cents"], card["shipping_refund_cents"]) == expected
     assert f"原运费退款 {expected[1]} 分" in state["reply"]

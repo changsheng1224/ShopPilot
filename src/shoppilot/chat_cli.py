@@ -9,6 +9,7 @@ from uuid import uuid4
 from pydantic import TypeAdapter, ValidationError
 
 from shoppilot.config import Settings, require_resettable_env
+from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
 from shoppilot.contracts.fsm import ChatRequest
 from shoppilot.db.migrations import upgrade_head
 from shoppilot.db.seeder import BuiltinSeed, builtin_seed_path, reset_and_load_seed
@@ -18,6 +19,7 @@ from shoppilot.graphs.checkpointer import open_checkpointer
 from shoppilot.graphs.runtime import ChatService, utc_now
 from shoppilot.llm import ChatModelProtocol, create_chat_model
 from shoppilot.llm.fake import ScriptedFakeChatModel, ScriptedStep
+from shoppilot.services.queries_orders import get_user
 
 
 def _chat_model(settings: Settings, script: Path | None) -> ChatModelProtocol:
@@ -56,6 +58,9 @@ def run_chat(
             upgrade_head(settings.db_url)
             with sessions() as session:
                 anchor = reset_and_load_seed(session, scenario, settings).anchor_time
+        with sessions() as session:
+            if get_user(session, user) is None:
+                raise ShopPilotDomainError(ErrorCode.NOT_FOUND, "未找到该买家。")
         print(f"会话 {thread}")
         if anchor is not None:
             print(f"演练基准时钟 {anchor.isoformat()}")
@@ -76,7 +81,13 @@ def run_chat(
                 if debug_fsm:
                     with sessions() as session:
                         before = export_db_snapshot(session, include_idempotency=True)
-                result = service.chat(request, debug_fsm=debug_fsm)
+                try:
+                    result = service.chat(request, debug_fsm=debug_fsm)
+                except ShopPilotDomainError as exc:
+                    if exc.error_code != ErrorCode.LLM_UNAVAILABLE or not sys.stdin.isatty():
+                        raise
+                    print("模型暂时不可用，请在当前会话重试。", file=sys.stderr)
+                    continue
                 print(result.reply, flush=True)
                 if debug_fsm:
                     with sessions() as session:
@@ -84,5 +95,8 @@ def run_chat(
                     report = result.model_dump(mode="json", exclude={"reply"})
                     report["db_diff"] = diff_db_snapshots(before, after)
                     print(json.dumps(report, ensure_ascii=False), flush=True)
+    except KeyboardInterrupt:
+        print()
+        return 0
     finally:
         engine.dispose()

@@ -134,7 +134,12 @@ def invoke_after_sales_turn(
             if prior.values.get("turn_index") != turn["turn_index"] - 1:
                 raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "会话轮次不连续。")
             if prior.next:
-                graph.invoke(None, config, context=context, durability="sync")
+                resumed = cast(
+                    AfterSalesState, graph.invoke(None, config, context=context, durability="sync")
+                )
+                # A message sent before seeing this reply cannot answer it.
+                if resumed["fsm_state"] not in ("SETTLED", "ESCALATED"):
+                    return resumed
     # LangGraph types its mapping output generically even with a declared output_schema.
     return cast(
         AfterSalesState,

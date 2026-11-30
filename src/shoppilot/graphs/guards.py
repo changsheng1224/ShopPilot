@@ -124,6 +124,14 @@ def _exchange_verified(facts: Mapping[str, object], target: str | None) -> bool:
     )
 
 
+def max_claim_shipping_refund(
+    intent: AfterSalesIntent | None, goods: int, quote: RefundQuote
+) -> int:
+    if intent == "REFUND_ONLY" and goods != quote.max_refundable_cents:
+        return 0
+    return quote.shipping_refund_cents
+
+
 def _quote_for_claim(state: GuardState, facts: Mapping[str, object]) -> RefundQuote | None:
     quote = RefundQuote.model_validate_json(json.dumps(state.get("refund_quote")), strict=True)
     goods, shipping = state.get("refund_cents"), state.get("shipping_refund_cents")
@@ -137,12 +145,7 @@ def _quote_for_claim(state: GuardState, facts: Mapping[str, object]) -> RefundQu
         and goods == facts.get("refund_cents")
         and 0 <= goods <= quote.max_refundable_cents
         and type(shipping) is int
-        and 0 <= shipping <= quote.shipping_refund_cents
-        and not (
-            state.get("intent") == "REFUND_ONLY"
-            and shipping
-            and goods != quote.max_refundable_cents
-        )
+        and 0 <= shipping <= max_claim_shipping_refund(state.get("intent"), goods, quote)
     ):
         return quote
     return None
