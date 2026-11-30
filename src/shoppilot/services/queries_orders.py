@@ -15,6 +15,19 @@ from shoppilot.db.models import AfterSales, DisputeTicket, Order, OrderItem, Shi
 from shoppilot.services._query_support import check_nonnegative, exists_by_id, read_views
 
 
+def order_accessible_to(
+    session: Session, user_id: str, order_id: str, item_ids: tuple[str, ...] = ()
+) -> bool:
+    owner = select(Order.order_id).where(Order.order_id == order_id, Order.user_id == user_id)
+    connection = session.connection()
+    if not item_ids:
+        return connection.scalar(owner) is not None
+    matching = select(OrderItem.item_id).where(
+        OrderItem.order_id.in_(owner), OrderItem.item_id.in_(item_ids)
+    )
+    return set(connection.scalars(matching)) == set(item_ids)
+
+
 def get_user(session: Session, user_id: str) -> UserDTO | None:
     row = (
         session.connection()

@@ -1,6 +1,6 @@
 """Controlled commerce writes. Each successful call commits its own business receipt."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from uuid import uuid4
 
 from sqlalchemy import ColumnElement, func, or_, select, update
@@ -66,10 +66,13 @@ def update_shipping_address(
     order_id: str,
     expected_version: int,
     new_address: str,
+    recheck: Callable[[], None] | None = None,
 ) -> MutationResult:
     def action() -> MutationResult:
         _require_text(order_id, new_address)
-        order = versioned_entity(session, Order, order_id, expected_version)
+        order = versioned_entity(session, Order, order_id, expected_version, for_update=True)
+        if recheck is not None:
+            recheck()
         ensure_order_unshipped(order)
         version = update_with_optimistic_lock(
             session, Order, order_id, expected_version, {"shipping_address": new_address}
@@ -84,6 +87,7 @@ def update_shipping_address(
             "order_id": order_id,
             "expected_version": expected_version,
             "new_address": new_address,
+            **({"policy_checked": True} if recheck is not None else {}),
         },
         action=action,
     )
@@ -225,13 +229,17 @@ def create_after_sales_request(
     reason_code: ReasonCode = "OTHER",
     target_sku_id: str | None = None,
     shipping_refund_cents: int = 0,
+    recheck: Callable[[], None] | None = None,
+    quote_confirmation: dict[str, object] | None = None,
 ) -> MutationResult:
     def action() -> MutationResult:
         _require_text(order_id, item_id, reason)
         _validate_after_sales_inputs(
             after_sales_type, refund_cents, shipping_refund_cents, reason_code, target_sku_id
         )
-        order = versioned_entity(session, Order, order_id, expected_order_version)
+        order = versioned_entity(session, Order, order_id, expected_order_version, for_update=True)
+        if recheck is not None:
+            recheck()
         if order.status in {"CREATED", "CANCELLED"}:
             raise ShopPilotDomainError(
                 ErrorCode.INVALID_STATE, "Order cannot accept an after-sales request."
@@ -296,6 +304,8 @@ def create_after_sales_request(
             "reason_code": reason_code,
             "reason": reason,
             "target_sku_id": target_sku_id,
+            # Even an exchange without a cash quote must replay a policy-checked receipt.
+            **({"confirmed_quote": quote_confirmation} if recheck is not None else {}),
         },
         action=action,
     )
