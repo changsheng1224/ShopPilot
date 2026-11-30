@@ -16,6 +16,7 @@ _DOMAIN_STATUS = {
     ErrorCode.INTERNAL_ERROR: 500,
     ErrorCode.TOOL_NOT_ALLOWED_IN_STATE: 403,
     ErrorCode.LLM_UNAVAILABLE: 503,
+    ErrorCode.GUARDRAIL_BLOCKED: 403,
 }
 
 
@@ -29,6 +30,8 @@ def register_error_handlers(app: FastAPI) -> None:
     async def domain_error(request: Request, exc: ShopPilotDomainError) -> JSONResponse:
         if exc.error_code == ErrorCode.INTERNAL_ERROR:
             return _error(500, ErrorCode.INTERNAL_ERROR, "Internal server error.")
+        if exc.error_code == ErrorCode.GUARDRAIL_BLOCKED:
+            return _error(_DOMAIN_STATUS[exc.error_code], exc.error_code, "本次操作未获允许。")
         if exc.error_code == ErrorCode.LLM_UNAVAILABLE:
             return _error(
                 _DOMAIN_STATUS[exc.error_code], exc.error_code, "Model service unavailable."

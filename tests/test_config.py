@@ -62,6 +62,11 @@ def test_fsm_settings_from_environment(settings_dir: Path, monkeypatch: pytest.M
         "LLM_BASE_URL": "https://model.example/v1",
         "LLM_API_KEY": "fixture-secret",
         "LLM_MODEL": "demo",
+        "LLM_GUARD_MODEL": "review",
+        "GUARDRAIL_MAX_INPUT_CHARS": "900",
+        "GUARDRAIL_MAX_ARG_CHARS": "90",
+        "GUARDRAIL_MAX_WRITES_PER_SESSION": "2",
+        "GUARDRAIL_OUTPUT_MAX_REGENERATIONS": "0",
         "LLM_TIMEOUT_SECONDS": "3.5",
         "LLM_MAX_RETRIES": "0",
         "FSM_RECURSION_LIMIT": "19",
@@ -77,6 +82,12 @@ def test_fsm_settings_from_environment(settings_dir: Path, monkeypatch: pytest.M
     assert (config.llm_timeout_seconds, config.llm_max_retries) == (3.5, 0)
     assert (config.max_tool_steps_per_turn, config.fsm_recursion_limit) == (4, 19)
     assert config.checkpoint_db_path == Path("session.db")
+    assert (config.guardrail_max_input_chars, config.guardrail_max_arg_chars) == (900, 90)
+    assert (config.guardrail_max_writes_per_session, config.guardrail_output_max_regenerations) == (
+        2,
+        0,
+    )
+    assert config.llm_guard_model == "review"
 
 
 @pytest.mark.parametrize(
@@ -90,6 +101,11 @@ def test_fsm_settings_from_environment(settings_dir: Path, monkeypatch: pytest.M
         ("max_tool_steps_per_turn", 0),
         ("fsm_recursion_limit", -1),
         ("llm_provider", "fallback"),
+        ("llm_guard_model", " "),
+        ("guardrail_max_input_chars", 0),
+        ("guardrail_max_arg_chars", False),
+        ("guardrail_max_writes_per_session", 0),
+        ("guardrail_output_max_regenerations", -1),
     ],
 )
 def test_invalid_fsm_configuration_is_rejected(field: str, value: object) -> None:
