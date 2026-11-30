@@ -18,7 +18,10 @@ packages = [
     { include = "shoppilot", from = "src" },
     { include = "alembic", to = "shoppilot/db" },
 ]
-include = [{ path = "alembic.ini", format = "sdist" }]
+include = [
+    { path = "alembic.ini", format = "sdist" },
+    { path = "seeds/demo_base.yaml", format = ["sdist", "wheel"] },
+]
 
 [tool.poetry.group.dev.dependencies]
 pytest = ">=8,<10"

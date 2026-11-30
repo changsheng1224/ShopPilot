@@ -1,0 +1,166 @@
+"""Validated, self-contained commerce scenarios and their deterministic database rows."""
+
+from datetime import UTC, datetime, timedelta
+from typing import Annotated, Self
+
+from pydantic import AfterValidator, BeforeValidator, Field, StrictBool, StrictInt, model_validator
+
+from shoppilot.contracts.common import Cents, Identifier, ReadModel
+from shoppilot.contracts.dto import (
+    AfterSalesDTO,
+    Count,
+    CouponDTO,
+    DisputeTicketDTO,
+    OrderItemDTO,
+    OrderStatus,
+    ShipmentDTO,
+    UserDTO,
+)
+from shoppilot.db.models import Base
+
+
+def _timestamp_input(value: object) -> object:
+    if not isinstance(value, (datetime, str)):
+        raise ValueError("Expected a datetime or ISO timestamp.")
+    return value
+
+
+def _utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+type SeedTime = Annotated[datetime, BeforeValidator(_timestamp_input), AfterValidator(_utc)]
+type Version = Annotated[StrictInt, Field(ge=1)]
+type SeedRows = dict[str, list[dict[str, object]]]
+
+
+class ProductSeed(ReadModel):
+    product_id: Identifier
+    shop_id: Identifier
+    name: str
+    category: str
+    return_policy_tag: str
+
+
+class SkuSeed(ReadModel):
+    sku_id: Identifier
+    product_id: Identifier
+    specs: dict[str, str]
+    price_cents: Cents
+    available_stock: Count
+    frozen_stock: Count = 0
+    dispatch_within_hours: Count
+
+
+class CouponSeed(CouponDTO):
+    shop_id: Identifier | None = None
+    valid_from: SeedTime
+    valid_until: SeedTime
+
+    @model_validator(mode="after")
+    def check_terms(self) -> Self:
+        if (self.discount_cents is None) == (self.pay_rate_bps is None):
+            raise ValueError("Choose exactly one of discount_cents and pay_rate_bps.")
+        if self.valid_from >= self.valid_until:
+            raise ValueError("Coupon validity must end after it starts.")
+        return self
+
+
+class UserCouponSeed(ReadModel):
+    user_coupon_id: Identifier
+    user_id: Identifier
+    coupon_id: Identifier
+    is_redeemed: StrictBool = False
+
+
+class OrderSeed(ReadModel):
+    order_id: Identifier
+    user_id: Identifier
+    shop_id: Identifier
+    status: OrderStatus
+    paid_cents: Cents
+    shipping_cents: Cents
+    shipping_address: str
+    has_freight_insurance: StrictBool = False
+    version: Version = 1
+    created_at: SeedTime | None = None
+    paid_at: SeedTime | None = None
+    shipped_at: SeedTime | None = None
+    delivered_at: SeedTime | None = None
+    created_days_ago: Count | None = None
+    paid_days_ago: Count | None = None
+    shipped_days_ago: Count | None = None
+    delivered_days_ago: Count | None = None
+
+    def database_row(self, anchor: datetime) -> dict[str, object]:
+        row = self.model_dump()
+        times = []
+        for event in ("created", "paid", "shipped", "delivered"):
+            field = event + "_at"
+            days = row.pop(event + "_days_ago")
+            if days is not None:
+                if row[field] is not None:
+                    raise ValueError(f"Ambiguous {event} time for order {self.order_id}.")
+                try:
+                    row[field] = anchor - timedelta(days=days)
+                except OverflowError as exc:
+                    raise ValueError(f"{event} offset is outside the datetime range.") from exc
+            if row[field] is not None:
+                times.append(row[field])
+        if row["created_at"] is None:
+            row["created_at"] = min(times, default=anchor)
+        return row
+
+
+class OrderItemSeed(OrderItemDTO):
+    order_id: Identifier
+    refunded_cents: Cents = 0
+
+
+class AfterSalesSeed(AfterSalesDTO):
+    version: Version = 1
+
+
+class BusinessSeedFile(ReadModel):
+    anchor_time: SeedTime
+    users: tuple[UserDTO, ...] = ()
+    products: tuple[ProductSeed, ...] = ()
+    skus: tuple[SkuSeed, ...] = ()
+    coupons: tuple[CouponSeed, ...] = ()
+    user_coupons: tuple[UserCouponSeed, ...] = ()
+    orders: tuple[OrderSeed, ...] = ()
+    order_items: tuple[OrderItemSeed, ...] = ()
+    shipments: tuple[ShipmentDTO, ...] = ()
+    after_sales: tuple[AfterSalesSeed, ...] = ()
+    dispute_tickets: tuple[DisputeTicketDTO, ...] = ()
+
+    def database_rows(self) -> SeedRows:
+        rows: SeedRows = self.model_dump(exclude={"anchor_time", "orders", "shipments"})
+        rows["orders"] = [order.database_row(self.anchor_time) for order in self.orders]
+        # Tracking events are JSON columns, unlike the SQL datetime columns on orders and coupons.
+        rows["shipments"] = [shipment.model_dump(mode="json") for shipment in self.shipments]
+        for records in rows.values():
+            for record in records:
+                record.setdefault("created_at", self.anchor_time)
+                record["updated_at"] = self.anchor_time
+        return rows
+
+    @model_validator(mode="after")
+    def validate_references(self) -> Self:
+        rows = self.database_rows()
+        for table in Base.metadata.sorted_tables:
+            if table.name not in rows:
+                continue
+            records = rows[table.name]
+            keys = {tuple(row[col.name] for col in table.primary_key) for row in records}
+            if len(keys) != len(records):
+                raise ValueError(f"Duplicate primary key in {table.name}.")
+            for constraint in table.foreign_key_constraints:
+                refs = constraint.elements
+                parent = refs[0].column.table.name
+                targets = {tuple(row[ref.column.name] for ref in refs) for row in rows[parent]}
+                for row in records:
+                    key = tuple(row[ref.parent.name] for ref in refs)
+                    if key not in targets:
+                        raise ValueError(f"{table.name} refers to missing {parent} key {key!r}.")
+        return self
