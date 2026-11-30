@@ -10,6 +10,9 @@ from shoppilot.contracts.dto import AfterSalesDTO
 from shoppilot.contracts.fsm import AfterSalesIntent, ConfirmationSnapshot, FsmState
 from shoppilot.contracts.policy import RefundQuote
 
+DEFAULT_GUARDRAIL_MAX_INPUT_CHARS = 2000
+
+
 type GuardLayer = Literal["input", "tool", "output"]
 type InjectionRisk = Literal["none", "medium", "high"]
 type GuardViolationType = Literal[
