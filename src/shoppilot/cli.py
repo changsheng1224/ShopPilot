@@ -1,7 +1,8 @@
-"""Offline acceptance checks for the bundled commerce scenario."""
+"""ShopPilot console commands and offline commerce acceptance checks."""
 
 import argparse
 import json
+import sys
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -9,12 +10,13 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 
 from sqlalchemy import URL
+from sqlalchemy.exc import SQLAlchemyError
 
 from shoppilot.config import Settings
 from shoppilot.contracts.common import MutationResult
 from shoppilot.contracts.config import load_policy_config
 from shoppilot.contracts.dto import AfterSalesStatus, SkuDetailDTO
-from shoppilot.contracts.errors import ErrorCode
+from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
 from shoppilot.contracts.policy import RefundQuote
 from shoppilot.contracts.pricing import CheckoutDraft
 from shoppilot.db.migrations import upgrade_head
@@ -203,9 +205,30 @@ def _run_checks(ctx: ToolContext) -> list[dict[str, object]]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="shoppilot-cli")
-    parser.add_argument("command", choices=["verify-policies"])
-    parser.parse_args(argv)
+    parser = argparse.ArgumentParser()
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("verify-policies", help="Verify the bundled commerce policies.")
+    chat = commands.add_parser("chat", help="Open a buyer chat session.")
+    chat.add_argument("--user", required=True)
+    chat.add_argument("--session")
+    chat.add_argument("--scenario", type=Path)
+    chat.add_argument("--model-script", type=Path, help="JSON file of offline model steps.")
+    chat.add_argument("--debug-fsm", action="store_true")
+    args = parser.parse_args(argv)
+    if args.command == "chat":
+        from shoppilot.chat_cli import run_chat
+
+        try:
+            return run_chat(
+                args.user, args.session, args.scenario, args.model_script, args.debug_fsm
+            )
+        except ShopPilotDomainError as exc:
+            print(f"{exc.error_code}: {exc.message}", file=sys.stderr)
+        except (OSError, ValueError) as exc:
+            print(str(exc), file=sys.stderr)
+        except SQLAlchemyError:
+            print("业务数据库不可用，请检查连接和迁移状态。", file=sys.stderr)
+        return 1
     start = perf_counter()
     results: list[dict[str, object]] = []
     error: str | None = None

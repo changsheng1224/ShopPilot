@@ -7,7 +7,7 @@ from langgraph.config import get_config
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.runtime import get_runtime
-from langgraph.types import Checkpointer
+from langgraph.types import Checkpointer, StateSnapshot
 
 from shoppilot.config import Settings
 from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
@@ -99,15 +99,37 @@ def build_after_sales_graph(
 
 
 def invoke_after_sales_turn(
-    graph: AfterSalesGraph, turn: TurnInput, config: RunnableConfig, context: ToolContext
+    graph: AfterSalesGraph,
+    turn: TurnInput,
+    config: RunnableConfig,
+    context: ToolContext,
+    *,
+    prior: StateSnapshot | None = None,
 ) -> AfterSalesState:
     """Resume interrupted work before LangGraph can replace it with a fresh input."""
     if graph.checkpointer:
-        prior = graph.get_state(config)
-        if prior.values:
-            if prior.values.get("user_id") != context.actor_user_id:
+        if prior is None:
+            prior = graph.get_state(config)
+        if not prior.values:
+            # The input checkpoint is durable before INIT gets a chance to publish identity.
+            config = {
+                **config,
+                "metadata": {**config.get("metadata", {}), "initial_buyer": context.actor_user_id},
+            }
+        else:
+            owner = prior.values.get("user_id")
+            initial_task = (
+                owner is None
+                and "fsm_state" not in prior.values
+                and "turn_trace" not in prior.values
+                and prior.values.get("turn_index") == 1
+                and prior.next == ("INIT",)
+            )
+            if initial_task and prior.metadata:
+                owner = prior.metadata.get("initial_buyer")
+            if not owner or owner != context.actor_user_id:
                 raise ShopPilotDomainError(ErrorCode.NOT_FOUND, "未找到会话。")
-            if prior.values.get("fsm_state") not in _EDGES:
+            if not initial_task and prior.values.get("fsm_state") not in _EDGES:
                 raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "会话缺少有效执行点。")
             if prior.values.get("turn_index") != turn["turn_index"] - 1:
                 raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "会话轮次不连续。")

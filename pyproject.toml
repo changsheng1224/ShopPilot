@@ -18,6 +18,7 @@ dependencies = [
 ]
 
 [project.scripts]
+shoppilot = "shoppilot.cli:main"
 shoppilot-cli = "shoppilot.cli:main"
 
 [tool.poetry]

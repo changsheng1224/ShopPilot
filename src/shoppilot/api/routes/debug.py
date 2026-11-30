@@ -91,7 +91,10 @@ def snapshot(session: DbSession) -> Snapshot:
 @router.post("/reset-seed", responses={403: {"model": ApiErrorResponse}})
 def reset_seed(
     seed: ResetSeedRequest,
+    request: Request,
     settings: Annotated[Settings, Depends(resettable_settings)],
     session: DbSession,
 ) -> SeedLoadResult:
-    return reset_and_load_seed(session, builtin_seed_path(seed.seed_file), settings)
+    result = reset_and_load_seed(session, builtin_seed_path(seed.seed_file), settings)
+    request.app.state.scenario_now = result.anchor_time
+    return result

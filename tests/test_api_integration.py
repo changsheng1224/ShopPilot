@@ -17,6 +17,11 @@ RESET = "/api/debug/reset-seed"
 SEED = {"seed_file": "demo_base.yaml"}
 
 
+@pytest.fixture(autouse=True)
+def isolate_checkpoints(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("SHOPPILOT_CHECKPOINT_DB_PATH", str(tmp_path / "checkpoints.db"))
+
+
 @pytest.fixture
 def client(tmp_db_url: str) -> Iterator[TestClient]:
     upgrade_head(tmp_db_url)
@@ -191,18 +196,28 @@ def test_unavailable_model_returns_sanitized_service_error(tmp_db_url: str) -> N
 def test_openapi_documents_routes_and_actual_error_models(client: TestClient) -> None:
     doc = client.get("/openapi.json").json()
     paths = doc["paths"]
-    assert {path for path, spec in paths.items() if "post" in spec} == {RESET}
+    assert {path for path, spec in paths.items() if "post" in spec} == {RESET, "/api/chat"}
     assert paths["/health"]["get"]["responses"]["503"]["content"]["application/json"]["schema"][
         "$ref"
     ].endswith("/HealthStatus")
     for path, method, code in [
         (RESET, "post", "403"),
         (RESET, "post", "422"),
+        ("/api/chat", "post", "404"),
+        ("/api/chat", "post", "422"),
+        ("/api/chat", "post", "503"),
         ("/api/debug/orders/{order_id}", "get", "404"),
         ("/api/debug/products", "get", "500"),
     ]:
         schema = paths[path][method]["responses"][code]["content"]["application/json"]["schema"]
         assert schema["$ref"].endswith("/ApiErrorResponse")
+    operation = paths["/api/chat"]["post"]
+    assert operation["requestBody"]["content"]["application/json"]["schema"]["$ref"].endswith(
+        "/ChatRequest"
+    )
+    assert operation["responses"]["200"]["content"]["application/json"]["schema"]["$ref"].endswith(
+        "/ChatResponse"
+    )
     product_schema = paths["/api/debug/products"]["get"]["responses"]["200"]["content"][
         "application/json"
     ]["schema"]
