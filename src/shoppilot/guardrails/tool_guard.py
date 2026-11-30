@@ -285,6 +285,8 @@ class ToolGuardrailMiddleware:
         raw_args: JsonValue,
         tool_context: ToolContext,
         guard_context: ToolGuardContext,
+        *,
+        include_decision: bool = False,
     ) -> ToolResult | None:
         decision, refusal, tool = self._evaluate(tool_name, raw_args, tool_context, guard_context)
         if refusal is None:
@@ -299,6 +301,8 @@ class ToolGuardrailMiddleware:
             "violation_type": refusal.violation,
             "fallback_action": refusal.action,
         }
+        if include_decision:
+            facts["guardrail_event"] = decision.model_dump(mode="json", exclude={"detail"})
         if refusal == _EXPIRED:
             facts["quote_outside_validity"] = True
         return ToolResult(

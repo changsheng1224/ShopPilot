@@ -14,6 +14,7 @@ from shoppilot.contracts.confirmation import (
 )
 from shoppilot.contracts.confirmation import (
     confirmation_business_args,
+    max_claim_shipping_refund,
 )
 from shoppilot.contracts.fsm import (
     AfterSalesIntent,
@@ -21,6 +22,7 @@ from shoppilot.contracts.fsm import (
     ConfirmationSnapshot,
     FsmState,
 )
+from shoppilot.contracts.guard_decision import InjectionRisk
 from shoppilot.contracts.policy import EligibilityResult, ReasonCode, RefundQuote
 from shoppilot.tools import compute_quote_hash
 
@@ -46,6 +48,8 @@ class GuardState(TypedDict, total=False):
     refund_quote: dict[str, object] | None
     confirmation_snapshot: dict[str, object] | None
     user_confirmed: bool
+    injection_risk: InjectionRisk
+    session_write_count: int
 
 
 def can_enter_check_eligibility(state: GuardState) -> bool:
@@ -77,14 +81,6 @@ def _exchange_verified(facts: Mapping[str, object], target: str | None) -> bool:
         and type(qty) is int
         and stock >= qty > 0
     )
-
-
-def max_claim_shipping_refund(
-    intent: AfterSalesIntent | None, goods: int, quote: RefundQuote
-) -> int:
-    if intent == "REFUND_ONLY" and goods != quote.max_refundable_cents:
-        return 0
-    return quote.shipping_refund_cents
 
 
 def _quote_for_claim(state: GuardState, facts: Mapping[str, object]) -> RefundQuote | None:

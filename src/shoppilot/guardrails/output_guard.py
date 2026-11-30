@@ -127,6 +127,27 @@ class OutputComplianceGuard:
             latency_ms=(perf_counter() - start) * 1000,
         )
 
+    def check_template(
+        self, text: str, facts: OutputFactContext, *, audit_session: Session, session_id: str
+    ) -> OutputGuardOutcome:
+        """A server template never consumes a reviewer or regeneration call."""
+        start = perf_counter()
+        finding = inspect_output_rules(text, facts)
+        violation = "UNSUPPORTED_ACTION_CLAIM" if finding == "review" else finding
+        decision = GuardrailDecision(
+            layer="output",
+            allowed=violation is None,
+            rule_id="output.template" if violation else None,
+            violation_type=violation,
+            latency_ms=(perf_counter() - start) * 1000,
+            fallback_action="safe_template" if violation else "none",
+        )
+        if violation:
+            record_guardrail_audit(
+                audit_session, session_id=session_id, decision=decision, blocked_content=text
+            )
+        return OutputGuardOutcome(reply=_NEUTRAL if violation else text, decisions=(decision,))
+
     def enforce(
         self,
         candidate_reply: str,

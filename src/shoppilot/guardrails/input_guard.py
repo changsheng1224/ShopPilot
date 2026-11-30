@@ -180,7 +180,13 @@ def sanitize_external_facts(facts: dict[str, object]) -> tuple[dict[str, object]
                     key == "name" and "product_id" in record
                 ):
                     value = protect("product_description", value)
-                elif key in ("reason", "cancel_reason", "shipping_address", "policy_notice"):
+                elif key in (
+                    "reason",
+                    "cancel_reason",
+                    "shipping_address",
+                    "new_address",
+                    "policy_notice",
+                ):
                     value = protect("tool_fact", value)
             elif isinstance(value, dict) and key == "specs":
                 value = {

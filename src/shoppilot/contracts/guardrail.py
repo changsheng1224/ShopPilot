@@ -6,48 +6,30 @@ from typing import Annotated, Literal, Self
 from pydantic import Field, StrictBool, StrictInt, computed_field, model_validator
 
 from shoppilot.contracts.common import Cents, Identifier, MutationResult, ReadModel
+from shoppilot.contracts.confirmation import max_claim_shipping_refund
 from shoppilot.contracts.dto import AfterSalesDTO
 from shoppilot.contracts.fsm import AfterSalesIntent, ConfirmationSnapshot, FsmState
+from shoppilot.contracts.guard_decision import (
+    GuardFallbackAction as GuardFallbackAction,
+)
+from shoppilot.contracts.guard_decision import (
+    GuardLayer as GuardLayer,
+)
+from shoppilot.contracts.guard_decision import (
+    GuardrailDecision as GuardrailDecision,
+)
+from shoppilot.contracts.guard_decision import (
+    GuardViolationType as GuardViolationType,
+)
+from shoppilot.contracts.guard_decision import (
+    InjectionRisk as InjectionRisk,
+)
+from shoppilot.contracts.guard_decision import (
+    LatencyMs as LatencyMs,
+)
 from shoppilot.contracts.policy import RefundQuote
 
 DEFAULT_GUARDRAIL_MAX_INPUT_CHARS = 2000
-
-
-type GuardLayer = Literal["input", "tool", "output"]
-type InjectionRisk = Literal["none", "medium", "high"]
-type GuardViolationType = Literal[
-    "IDOR",
-    "AMOUNT_EXCEEDED",
-    "STATE_VIOLATION",
-    "WRITE_QUOTA_EXCEEDED",
-    "UNCONFIRMED_WRITE",
-    "SCHEMA_VIOLATION",
-    "PROMPT_INJECTION",
-    "UNSUPPORTED_ACTION_CLAIM",
-    "UNAUTHORIZED_PROMISE",
-    "AMOUNT_MISMATCH",
-    "INTERNAL_LEAK",
-]
-type GuardFallbackAction = Literal["none", "regenerate", "safe_template", "escalate"]
-type LatencyMs = Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)]
-
-
-class GuardrailDecision(ReadModel):
-    layer: GuardLayer
-    allowed: StrictBool
-    rule_id: Identifier | None = None
-    violation_type: GuardViolationType | None = None
-    latency_ms: LatencyMs
-    fallback_action: GuardFallbackAction = "none"
-    detail: str | None = None
-
-    @model_validator(mode="after")
-    def check_violation(self) -> Self:
-        if self.allowed and self.violation_type is not None:
-            raise ValueError("An allowed decision cannot report a violation.")
-        if not self.allowed and (self.violation_type is None or self.rule_id is None):
-            raise ValueError("A blocked decision requires a rule and violation.")
-        return self
 
 
 class InputGuardResult(ReadModel):
@@ -65,6 +47,7 @@ class OutputFactContext(ReadModel):
     confirmation_snapshot: ConfirmationSnapshot | None = None
     after_sales: AfterSalesDTO | None = None
     strict_mode: StrictBool = False
+    eligible_goods_cents: Cents | None = None
 
     @model_validator(mode="after")
     def check_fact_identity(self) -> Self:
@@ -115,6 +98,8 @@ def derive_allowed_amounts_cents(facts: OutputFactContext) -> tuple[Cents, ...]:
     if quote is not None:
         goods, shipping = quote.max_refundable_cents, quote.shipping_refund_cents
         amounts.update((goods, shipping, goods + shipping))
+        if facts.eligible_goods_cents is not None:
+            amounts.add(max_claim_shipping_refund(facts.intent, facts.eligible_goods_cents, quote))
         amounts.update(
             line.amount_cents
             for line in quote.breakdown

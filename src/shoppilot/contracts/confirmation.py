@@ -8,7 +8,7 @@ from pydantic import Field, JsonValue
 
 from shoppilot.contracts.common import Cents, Identifier, ReadModel
 from shoppilot.contracts.fsm import AfterSalesIntent, ConfirmationSnapshot
-from shoppilot.contracts.policy import ReasonCode
+from shoppilot.contracts.policy import ReasonCode, RefundQuote
 
 
 class AddressProposal(ReadModel):
@@ -67,3 +67,11 @@ def confirmation_business_args(snapshot: ConfirmationSnapshot) -> dict[str, Json
     values = snapshot.model_dump(mode="json")
     values["after_sales_type"] = snapshot.intent
     return {name: values[name] for name in PROPOSAL_SCHEMAS[snapshot.intent].model_fields}
+
+
+def max_claim_shipping_refund(
+    intent: AfterSalesIntent | None, goods: int, quote: RefundQuote
+) -> int:
+    if intent == "REFUND_ONLY" and goods != quote.max_refundable_cents:
+        return 0
+    return quote.shipping_refund_cents

@@ -2,6 +2,7 @@
 
 from pydantic import ValidationError
 
+from shoppilot.contracts.confirmation import max_claim_shipping_refund
 from shoppilot.contracts.dto import OrderDetailDTO
 from shoppilot.contracts.errors import ErrorCode
 from shoppilot.contracts.fsm import ConfirmationChanges
@@ -10,7 +11,6 @@ from shoppilot.contracts.tools import ToolResult
 from shoppilot.graphs.guards import (
     GuardState,
     can_enter_check_eligibility,
-    max_claim_shipping_refund,
     prepare_confirmation_snapshot,
     reset_stale_confirmation_state,
 )
@@ -63,7 +63,7 @@ def close_claim(visit: Visit, message: str, event: str) -> None:
             pending_proposal=None,
         )
     )
-    visit.wait(message, event)
+    visit.wait(fallback_reply=message, event=event)
 
 
 def escalate(visit: Visit, info: dict[str, object]) -> None:
@@ -101,14 +101,14 @@ def _identify(visit: Visit, call: ToolCallProposal, result: ToolResult) -> None:
             ):
                 state["order_hint"] = ids[0]
             elif ids:
-                visit.wait("请确认要处理的订单号：" + "、".join(ids))
+                visit.wait(fallback_reply="请确认要处理的订单号：" + "、".join(ids))
         return
     if call.name != "get_order_detail":
         return
     detail = OrderDetailDTO.model_validate(result.facts)
     expected = state.get("bound_order_id") or state.get("order_hint")
     if detail.order_id != expected or detail.user_id != state.get("user_id"):
-        visit.wait("请提供要处理的订单号。")
+        visit.wait(fallback_reply="请提供要处理的订单号。")
         return
     state.update(
         AfterSalesState(bound_order_id=detail.order_id, bound_order_version=detail.version)
@@ -121,7 +121,7 @@ def _identify(visit: Visit, call: ToolCallProposal, result: ToolResult) -> None:
         elif hint is None and len(ids) == 1:
             state["bound_item_id"] = ids[0]
         else:
-            visit.wait("请确认要处理的订单子项：" + "、".join(ids))
+            visit.wait(fallback_reply="请确认要处理的订单子项：" + "、".join(ids))
 
 
 def _eligibility(visit: Visit, call: ToolCallProposal, result: ToolResult) -> None:
@@ -183,7 +183,10 @@ def _ready(visit: Visit) -> bool:
         if shipping is None:
             shipping = limit
         elif shipping > limit and quote.order_version == state.get("bound_order_version"):
-            visit.wait(f"本次申请最多可退原运费 {limit} 分，请修改原运费退款金额。")
+            visit.wait(
+                fallback_reply=f"本次申请最多可退原运费 {limit} 分，请修改原运费退款金额。",
+                eligible_goods_cents=goods,
+            )
             return True
         state.update(AfterSalesState(refund_cents=goods, shipping_refund_cents=shipping))
     card = prepare_confirmation_snapshot(state)
@@ -236,12 +239,14 @@ def _extract_supplement(visit: Visit) -> None:
         ConfirmationChanges,
     )
     if answer.tool_calls:
-        visit.wait(_clarification(visit), "tool_blocked")
+        for call in answer.tool_calls:
+            visit.reject_unbound_call(call)
+        visit.wait(fallback_reply=_clarification(visit), event="tool_blocked")
         return
     try:
         changes = answer.parse_structured(ConfirmationChanges)
     except ValidationError:
-        visit.wait(_clarification(visit))
+        visit.wait(fallback_reply=_clarification(visit))
         return
     if changes.model_dump(exclude_none=True):
         _supplement_request(visit.state, changes)
@@ -260,14 +265,14 @@ def _missing_eligibility_input(state: AfterSalesState) -> str | None:
 def read_node(visit: Visit) -> None:
     state = visit.state
     if visit.read_budget() <= 0:
-        visit.wait(_clarification(visit), "tool_budget_exhausted")
+        visit.wait(fallback_reply=_clarification(visit), event="tool_budget_exhausted")
         return
     if visit.new_turn:
         _extract_supplement(visit)
         if state["reply"] or state["fsm_state"] != visit.node:
             return
     if visit.node == "CHECK_ELIGIBILITY" and (missing := _missing_eligibility_input(state)):
-        visit.wait(missing)
+        visit.wait(fallback_reply=missing)
         return
     instruction = (
         "查单或查资格。只用当前工具取得事实，每个请求都必须与当前诉求对应。"
@@ -277,20 +282,32 @@ def read_node(visit: Visit) -> None:
     facts = {
         k: val
         for k, val in state.items()
-        if k not in ("messages", "turn_trace", "confirmation_snapshot", "pending_proposal", "reply")
+        if k
+        not in (
+            "messages",
+            "user_message",
+            "candidate_reply",
+            "session_write_count",
+            "injection_risk",
+            "output_strict_mode",
+            "turn_trace",
+            "confirmation_snapshot",
+            "pending_proposal",
+            "reply",
+        )
     }
     if visit.previous:
         facts["上次工具回执"] = [c.result.model_dump(mode="json") for c in visit.previous[-1].calls]
     reply = visit.ask(instruction, facts)
     if not reply.tool_calls:
-        visit.wait(_clarification(visit))
+        visit.wait(reply.text, fallback_reply=_clarification(visit))
         return
     for call in reply.tool_calls:
         if visit.read_budget() <= 0:
             break
         result = visit.dispatch([call])
         if result.error_code == ErrorCode.TOOL_NOT_ALLOWED_IN_STATE:
-            visit.wait(_clarification(visit), "tool_blocked")
+            visit.wait(fallback_reply=_clarification(visit), event="tool_blocked")
             return
         if result.ok:
             if visit.node == "IDENTIFY_ORDER":
@@ -300,4 +317,4 @@ def read_node(visit: Visit) -> None:
         if state["reply"] or state["fsm_state"] == "ESCALATED":
             return
     if not _ready(visit) and visit.read_budget() <= 0:
-        visit.wait(_clarification(visit), "tool_budget_exhausted")
+        visit.wait(fallback_reply=_clarification(visit), event="tool_budget_exhausted")
