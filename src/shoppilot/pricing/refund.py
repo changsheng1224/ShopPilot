@@ -19,6 +19,13 @@ from shoppilot.services.queries_orders import get_order_detail
 from shoppilot.services.refund_amounts import merchandise_refund, remaining_freight
 
 
+class QuoteValidityError(ShopPilotDomainError):
+    """The supplied quote failed the time-window check."""
+
+    def __init__(self) -> None:
+        super().__init__(ErrorCode.INVALID_STATE, "Refund quote is outside its validity.")
+
+
 def _utc(now: datetime | None) -> datetime:
     if now is None:
         return datetime.now(UTC)
@@ -88,7 +95,7 @@ def verify_refund_quote(
         or quote.expires_at.tzinfo is None
         or not quote.quoted_at <= _utc(now) < quote.expires_at
     ):
-        raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "Refund quote is outside its validity.")
+        raise QuoteValidityError()
     fresh = calculate_refund_quote(
         session,
         order_id=quote.order_id,

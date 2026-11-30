@@ -109,6 +109,7 @@ class NodeToolTrace(ReadModel):
     fsm_state: FsmState
     allowed_tools: tuple[Identifier, ...]
     calls: tuple[ToolCallTrace, ...] = ()
+    event: str | None = None
 
 
 class FsmTurnTrace(ReadModel):

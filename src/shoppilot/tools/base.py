@@ -14,6 +14,7 @@ from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
 from shoppilot.contracts.policy import EligibilityResult
 from shoppilot.contracts.tools import ToolResult, ToolRiskLevel
 from shoppilot.pricing.checkout import InsufficientStockError
+from shoppilot.pricing.refund import QuoteValidityError
 from shoppilot.services.queries_orders import order_accessible_to
 
 
@@ -101,6 +102,8 @@ def define_tool[A: ReadModel](
             code, notice = exc.error_code, exc.message
             if isinstance(exc, PolicyRefusal):
                 error_facts = exc.decision.model_dump(mode="json")
+            elif isinstance(exc, QuoteValidityError):
+                error_facts["quote_outside_validity"] = True
             elif isinstance(exc, InsufficientStockError):
                 notice = "库存不足，无法生成配单草稿；可查看同商品的有货规格。"
                 error_facts["out_of_stock_items"] = [

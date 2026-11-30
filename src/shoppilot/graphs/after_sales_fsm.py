@@ -1,0 +1,122 @@
+"""Compile the seven-node FSM with separate public turn inputs and private checkpoint state."""
+
+from typing import cast
+
+from langchain_core.runnables import RunnableConfig
+from langgraph.config import get_config
+from langgraph.graph import END, START, StateGraph
+from langgraph.graph.state import CompiledStateGraph
+from langgraph.runtime import get_runtime
+from langgraph.types import Checkpointer
+
+from shoppilot.config import Settings
+from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
+from shoppilot.contracts.fsm import FsmState
+from shoppilot.graphs.nodes import run_node
+from shoppilot.graphs.state import AfterSalesState, TurnInput, Visit
+from shoppilot.graphs.tool_binder import StateToolBinder
+from shoppilot.llm import ChatModelProtocol
+from shoppilot.tools import ToolContext
+
+type AfterSalesGraph = CompiledStateGraph[AfterSalesState, ToolContext, TurnInput, AfterSalesState]
+
+_EDGES: dict[FsmState, tuple[FsmState, ...]] = {
+    "INIT": ("IDENTIFY_ORDER",),
+    "IDENTIFY_ORDER": ("IDENTIFY_ORDER", "CHECK_ELIGIBILITY"),
+    "CHECK_ELIGIBILITY": (
+        "IDENTIFY_ORDER",
+        "CHECK_ELIGIBILITY",
+        "AWAITING_USER_CONFIRM",
+        "ESCALATED",
+    ),
+    "AWAITING_USER_CONFIRM": ("IDENTIFY_ORDER", "CHECK_ELIGIBILITY", "EXECUTE_MUTATION"),
+    "EXECUTE_MUTATION": ("EXECUTE_MUTATION", "CHECK_ELIGIBILITY", "SETTLED", "ESCALATED"),
+    "SETTLED": (),
+    "ESCALATED": (),
+}
+
+
+def route_by_fsm_state(state: AfterSalesState) -> FsmState:
+    node = state.get("fsm_state")
+    index = state.get("turn_index")
+    if type(index) is not int or index < 1 or not (state.get("user_message") or "").strip():
+        raise ShopPilotDomainError(ErrorCode.VALIDATION_ERROR, "新消息和轮次无效。")
+    if node is None and index == 1 and "session_id" not in state:
+        return "INIT"
+    if node is None or node not in _EDGES or node == "EXECUTE_MUTATION":
+        raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "会话执行点无效或有待恢复的写入。")
+    prior = state.get("turn_trace")
+    if prior is None or prior.get("turn_index") != index - 1:
+        raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "会话轮次不连续。")
+    return node
+
+
+def _next(state: AfterSalesState) -> str:
+    return END if state["reply"] else state["fsm_state"]
+
+
+def build_after_sales_graph(
+    model: ChatModelProtocol,
+    *,
+    checkpointer: Checkpointer = None,
+    settings: Settings | None = None,
+    binder: StateToolBinder | None = None,
+) -> AfterSalesGraph:
+    config = settings or Settings()
+    tools = binder or StateToolBinder()
+    graph = StateGraph(
+        AfterSalesState,
+        context_schema=ToolContext,
+        input_schema=TurnInput,
+        output_schema=AfterSalesState,
+    )
+
+    def register(name: FsmState) -> None:
+        def visit(state: AfterSalesState) -> AfterSalesState:
+            runtime = get_runtime(ToolContext)
+            actor = runtime.context.actor_user_id
+            thread = get_config().get("configurable", {}).get("thread_id")
+            if not actor or not isinstance(thread, str) or not thread.strip():
+                raise ShopPilotDomainError(ErrorCode.VALIDATION_ERROR, "缺少买家身份或会话标识。")
+            if state.get("user_id", actor) != actor or state.get("session_id", thread) != thread:
+                raise ShopPilotDomainError(ErrorCode.NOT_FOUND, "未找到会话。")
+            current = state.copy()
+            current["user_id"], current["session_id"] = actor, thread
+            return run_node(Visit(current, name, model, tools, runtime.context, limit))
+
+        graph.add_node(name, visit, input_schema=AfterSalesState)
+
+    limit = config.max_tool_steps_per_turn
+    for name, targets in _EDGES.items():
+        register(name)
+        graph.add_conditional_edges(name, _next, [*targets, END])
+    graph.add_conditional_edges(
+        START, route_by_fsm_state, [name for name in _EDGES if name != "EXECUTE_MUTATION"]
+    )
+    return graph.compile(checkpointer=checkpointer).with_config(
+        {"recursion_limit": config.fsm_recursion_limit}
+    )
+
+
+def invoke_after_sales_turn(
+    graph: AfterSalesGraph, turn: TurnInput, config: RunnableConfig, context: ToolContext
+) -> AfterSalesState:
+    """Resume interrupted work before LangGraph can replace it with a fresh input."""
+    if graph.checkpointer:
+        prior = graph.get_state(config)
+        if prior.values:
+            if prior.values.get("user_id") != context.actor_user_id:
+                raise ShopPilotDomainError(ErrorCode.NOT_FOUND, "未找到会话。")
+            if prior.values.get("fsm_state") not in _EDGES:
+                raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "会话缺少有效执行点。")
+            if prior.values.get("turn_index") != turn["turn_index"] - 1:
+                raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "会话轮次不连续。")
+            if prior.next:
+                graph.invoke(None, config, context=context, durability="sync")
+    # LangGraph types its mapping output generically even with a declared output_schema.
+    return cast(
+        AfterSalesState,
+        graph.invoke(
+            turn, config, context=context, durability="sync" if graph.checkpointer else None
+        ),
+    )
