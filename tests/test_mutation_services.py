@@ -354,6 +354,67 @@ def test_unshipped_order_blocks_return_exchange_and_post_refund_cancel(commerce:
             reason="try cancel",
         )
     assert blocked.value.error_code is ErrorCode.INVALID_STATE
+    settled = advance(commerce, advance(commerce, refund_req, "APPROVED"), "REFUNDED")
+    advance(commerce, settled, "CLOSED")
+    with pytest.raises(ShopPilotDomainError) as already_refunded:
+        cancel_order(
+            commerce,
+            idempotency_key="cancel-closed",
+            order_id="paid",
+            expected_version=2,
+            reason="late cancellation",
+        )
+    assert already_refunded.value.error_code is ErrorCode.INVALID_STATE
+    assert commerce.scalar(select(Order.status).where(Order.order_id == "paid")) == "PAID"
+    assert commerce.scalar(select(Sku.available_stock)) == 4
+
+
+@pytest.mark.parametrize("kind", ["REFUND_ONLY", "RETURN_REFUND"])
+def test_shipping_cannot_replace_positive_item_refund(
+    commerce: Session, kind: AfterSalesType
+) -> None:
+    commerce.execute(update(Order).where(Order.order_id == "shipped").values(shipping_cents=50))
+    commerce.commit()
+    with pytest.raises(ShopPilotDomainError) as invalid:
+        create_after_sales_request(
+            commerce,
+            idempotency_key="shipping-only",
+            order_id="shipped",
+            item_id="item-shipped",
+            expected_order_version=1,
+            after_sales_type=kind,
+            refund_cents=0,
+            shipping_refund_cents=50,
+            reason="damage",
+        )
+    assert invalid.value.error_code is ErrorCode.VALIDATION_ERROR
+    assert commerce.scalar(select(Order.version).where(Order.order_id == "shipped")) == 1
+
+
+def test_closed_case_releases_only_unsettled_shipping(commerce: Session) -> None:
+    commerce.execute(update(Order).where(Order.order_id == "shipped").values(shipping_cents=50))
+    commerce.commit()
+
+    def request(key: str, version: int) -> MutationResult:
+        return create_after_sales_request(
+            commerce,
+            idempotency_key=key,
+            order_id="shipped",
+            item_id="item-shipped",
+            expected_order_version=version,
+            after_sales_type="REFUND_ONLY",
+            refund_cents=1,
+            shipping_refund_cents=50,
+            reason="damage",
+        )
+
+    advance(commerce, request("withdraw", 1), "CLOSED")
+    refunded = advance(commerce, advance(commerce, request("settle", 2), "APPROVED"), "REFUNDED")
+    advance(commerce, refunded, "CLOSED")
+    with pytest.raises(ShopPilotDomainError) as duplicate:
+        request("repeat-shipping", 3)
+    assert duplicate.value.error_code is ErrorCode.INVALID_STATE
+    assert commerce.scalar(select(Order.version).where(Order.order_id == "shipped")) == 3
 
 
 def test_after_sales_type_amount_rules_and_recovery_transitions(commerce: Session) -> None:

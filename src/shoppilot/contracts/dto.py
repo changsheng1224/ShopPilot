@@ -18,6 +18,9 @@ type AfterSalesStatus = Literal[
 ]
 
 
+ACTIVE_AFTER_SALES_STATUSES = ("APPLIED", "APPROVED", "RETURNING", "RECEIVED")
+
+
 def _freeze_str_map(value: Mapping[str, str]) -> Mapping[str, str]:
     return MappingProxyType(dict(sorted(value.items())))
 

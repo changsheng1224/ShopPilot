@@ -1,0 +1,11 @@
+return_window_days: 7
+quality_warranty_days: 15
+auto_refund_max_cents: 20000
+non_returnable_tags: [non_returnable]
+non_returnable_categories: [digital]
+quality_reason_codes: [QUALITY_DEFECT, DAMAGED, WRONG_ITEM]
+human_review_reason_codes: [NOT_AS_DESCRIBED, DELAYED, OTHER]
+vip_pay_rate_bps: {regular: 10000, vip: 9500}
+clawback_broken_full_reduction: true
+min_payable_cents: 0
+quote_ttl_minutes: 15

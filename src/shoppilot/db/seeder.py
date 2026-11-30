@@ -4,7 +4,7 @@ import argparse
 import json
 from collections.abc import Mapping
 from datetime import datetime
-from importlib.metadata import distribution
+from importlib.resources import files
 from pathlib import Path
 
 import yaml
@@ -75,11 +75,11 @@ def reset_and_load_seed(
 
 
 def demo_seed_path() -> Path:
-    relative = Path("seeds/demo_base.yaml")
-    checkout = Path(__file__).resolve().parents[3] / relative
-    if checkout.is_file():
-        return checkout
-    return Path(str(distribution("shoppilot").locate_file(relative)))
+    packaged = files("shoppilot").joinpath("seeds", "demo_base.yaml")
+    if isinstance(packaged, Path) and packaged.is_file():
+        return packaged
+    # Poetry editable installs keep the seed at the project root.
+    return Path(__file__).resolve().parents[3] / "seeds" / "demo_base.yaml"
 
 
 def main() -> None:

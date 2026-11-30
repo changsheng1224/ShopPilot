@@ -3,11 +3,11 @@
 from collections.abc import Sequence
 from uuid import uuid4
 
-from sqlalchemy import func, select, update
+from sqlalchemy import ColumnElement, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from shoppilot.contracts.common import MutationResult
-from shoppilot.contracts.dto import AfterSalesStatus, AfterSalesType
+from shoppilot.contracts.dto import ACTIVE_AFTER_SALES_STATUSES, AfterSalesStatus, AfterSalesType
 from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
 from shoppilot.contracts.policy import ReasonCode
 from shoppilot.db.models import AfterSales, DisputeTicket, Order, OrderItem, Sku
@@ -19,8 +19,6 @@ from shoppilot.services.locking import (
     versioned_entity,
 )
 
-_ACTIVE_AFTER_SALES_STATUSES = ("APPLIED", "APPROVED", "RETURNING", "RECEIVED")
-_CANCEL_BLOCKING_AFTER_SALES_STATUSES = (*_ACTIVE_AFTER_SALES_STATUSES, "REFUNDED")
 _VALID_REASON_CODES = frozenset(
     {
         "NO_REASON",
@@ -32,6 +30,14 @@ _VALID_REASON_CODES = frozenset(
         "OTHER",
     }
 )
+
+
+def _active_or_refunded() -> ColumnElement[bool]:
+    # A successful settlement keeps its refund_id when the case moves to CLOSED.
+    return or_(
+        AfterSales.status.in_((*ACTIVE_AFTER_SALES_STATUSES, "REFUNDED")),
+        AfterSales.refund_id.is_not(None),
+    )
 
 
 def _require_text(*values: str) -> None:
@@ -93,7 +99,7 @@ def cancel_order(
         blocking_case = session.scalar(
             select(AfterSales.after_sales_id).where(
                 AfterSales.order_id == order_id,
-                AfterSales.status.in_(_CANCEL_BLOCKING_AFTER_SALES_STATUSES),
+                _active_or_refunded(),
             )
         )
         if blocking_case is not None:
@@ -160,9 +166,9 @@ def _validate_after_sales_inputs(
         if target_sku_id is not None:
             _require_text(target_sku_id)
     else:
-        if refund_cents + shipping_refund_cents <= 0:
+        if refund_cents == 0:
             raise ShopPilotDomainError(
-                ErrorCode.VALIDATION_ERROR, "Refund requests must request a positive amount."
+                ErrorCode.VALIDATION_ERROR, "The item refund must be positive."
             )
         if target_sku_id is not None:
             raise ShopPilotDomainError(
@@ -212,7 +218,7 @@ def create_after_sales_request(
             select(AfterSales.after_sales_type, AfterSales.refund_cents).where(
                 AfterSales.order_id == order_id,
                 AfterSales.item_id == item_id,
-                AfterSales.status.in_(_ACTIVE_AFTER_SALES_STATUSES),
+                AfterSales.status.in_(ACTIVE_AFTER_SALES_STATUSES),
             )
         ).all()
         physical = {"RETURN_REFUND", "EXCHANGE"}
@@ -230,7 +236,7 @@ def create_after_sales_request(
                 session.scalar(
                     select(func.coalesce(func.sum(AfterSales.shipping_refund_cents), 0)).where(
                         AfterSales.order_id == order_id,
-                        AfterSales.status.in_(_CANCEL_BLOCKING_AFTER_SALES_STATUSES),
+                        _active_or_refunded(),
                     )
                 )
                 or 0
