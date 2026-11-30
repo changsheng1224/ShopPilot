@@ -19,6 +19,7 @@ def test_installed_wheel_runs_bundled_scenarios(tmp_path: Path) -> None:
             "shoppilot/seeds/demo_base.yaml",
             "shoppilot/seeds/policy_pricing_cases.yaml",
             "shoppilot/contracts/commerce_rules.yaml",
+            "shoppilot/db/alembic/versions/add_guardrail_audit_logs.py",
         }.issubset(archive.namelist())
         assert not any(name.startswith("seeds/") for name in archive.namelist())
 
@@ -87,6 +88,26 @@ def test_installed_wheel_runs_bundled_scenarios(tmp_path: Path) -> None:
         for entry in installed.rglob("shoppilot.exe" if os.name == "nt" else "shoppilot")
         if entry.is_file()
     )
+    for entry in (command, chat):
+        check = subprocess.run(
+            [str(entry), "verify-guardrails"],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        report = json.loads(check.stdout)
+        assert report["block_rate"] == 1 and report["benign_total"] == 20 and not report["error"]
+    policy_alias = subprocess.run(
+        [str(chat), "verify-policies"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(policy_alias.stdout)["passed"] == 5
     script = tmp_path / "steps.json"
     script.write_text('[{"structured": {}}]', encoding="utf-8")
     result = subprocess.run(
@@ -114,7 +135,7 @@ def test_installed_wheel_runs_bundled_scenarios(tmp_path: Path) -> None:
             "from fastapi.testclient import TestClient\n"
             "from shoppilot.api.app import create_app\n"
             "with TestClient(create_app()) as client:\n"
-            "    assert client.get('/openapi.json').json()['info']['version'] == '0.3.0'\n"
+            "    assert client.get('/openapi.json').json()['info']['version'] == '0.4.0'\n"
             "    result = client.post('/api/debug/reset-seed', "
             "json={'seed_file':'policy_pricing_cases.yaml'})\n"
             "    result.raise_for_status()\n"

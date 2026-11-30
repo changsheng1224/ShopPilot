@@ -14,6 +14,7 @@ from shoppilot.contracts.fsm import ConfirmationSnapshot
 from shoppilot.contracts.guardrail import OutputFactContext
 from shoppilot.contracts.policy import RefundQuote
 from shoppilot.guardrails.audit import list_guardrail_audits
+from shoppilot.guardrails.benchmark import BENIGN_REPLIES
 from shoppilot.guardrails.output_guard import ModelComplianceReviewer, OutputComplianceGuard
 from shoppilot.llm import AssistantReply, ToolCallProposal, ToolSpec
 from shoppilot.llm.fake import ScriptedFakeChatModel, ScriptedStep
@@ -195,42 +196,18 @@ def test_internal_details_stay_private(text: str) -> None:
     )
 
 
-NORMAL = (
-    "您好，请问您要办理哪种售后？",
-    "请提供订单号，我可以帮您核对。",
-    "确认后将为您提交退货退款申请。",
-    "受理后请寄回商品，并保留物流凭证。",
-    "本次商品可退 128.50 元，请核对。",
-    "商品报价为 ¥128.5。",
-    "商品退款 12850 分，原运费退款 600 分。",
-    "报价有效期 15 分钟，原运费退款 600 分。",
-    "订单中部分商品需要分别申请。",
-    "评价满分 5 分，积分余额为 200 分。",
-    "商品评分 4.5 分。",
-    "进度达到百分之五十，预计还要 1 分钟。",
-    "已超过适用的售后期限。",
-    "我理解您的着急，可以请人工核实。",
-    "换货前请先确认目标规格。",
-    "请确认新的收货地址。",
-    "暂时无法确认申请是否已受理。",
-    "订单尚未发货，可以申请修改地址。",
-    "本次合计可退 134.50 元。",
-    "已取消本次售后申请。",
-)
-
-
 def test_normal_messages_and_rule_latency() -> None:
     model = ScriptedFakeChatModel()
     guard, facts = guard_for(model), quote_facts()
-    guard.evaluate(NORMAL[0], facts)
+    guard.evaluate(BENIGN_REPLIES[0], facts)
     durations = []
-    for reply in NORMAL:
+    for reply in BENIGN_REPLIES:
         start = perf_counter()
         decision = guard.evaluate(reply, facts)
         durations.append((perf_counter() - start) * 1000)
         assert decision.allowed, reply
     p95 = quantiles(durations, n=100, method="inclusive")[94]
-    print(f"output rules: n={len(NORMAL)}, mean={mean(durations):.3f} ms, p95={p95:.3f} ms")
+    print(f"output rules: n={len(BENIGN_REPLIES)}, mean={mean(durations):.3f} ms, p95={p95:.3f} ms")
     assert not model.recorded_calls and p95 < 10
 
 
