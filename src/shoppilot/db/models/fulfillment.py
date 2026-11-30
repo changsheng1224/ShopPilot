@@ -26,10 +26,16 @@ class AfterSales(Timestamps, Base):
             ["order_id", "item_id"], ["order_items.order_id", "order_items.item_id"]
         ),
         integer_minimum("refund_cents"),
+        integer_minimum("shipping_refund_cents"),
         integer_minimum("version", 1),
         CheckConstraint(
             "after_sales_type IN ('REFUND_ONLY','RETURN_REFUND','EXCHANGE')",
             name="ck_after_sales_type",
+        ),
+        CheckConstraint(
+            "reason_code IN ('NO_REASON','QUALITY_DEFECT','DAMAGED',"
+            "'WRONG_ITEM','NOT_AS_DESCRIBED','DELAYED','OTHER')",
+            name="ck_after_sales_reason_code",
         ),
         CheckConstraint(
             "status IN ('APPLIED','APPROVED','RETURNING','RECEIVED',"
@@ -43,6 +49,12 @@ class AfterSales(Timestamps, Base):
     item_id: Mapped[str]
     after_sales_type: Mapped[str]
     refund_cents: Mapped[int]
+    shipping_refund_cents: Mapped[int] = mapped_column(default=0, server_default="0")
+    reason_code: Mapped[str] = mapped_column(default="OTHER", server_default="OTHER")
+    reason: Mapped[str] = mapped_column(default="", server_default="")
+    target_sku_id: Mapped[str | None] = mapped_column(
+        ForeignKey("skus.sku_id", name="fk_after_sales_target_sku_id"), default=None
+    )
     return_tracking_no: Mapped[str | None]
     status: Mapped[str]
     version: Mapped[int] = mapped_column(server_default="1")

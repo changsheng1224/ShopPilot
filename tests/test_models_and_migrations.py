@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from alembic import command
+from shoppilot.config import Settings
 from shoppilot.contracts.dto import CouponDTO
 from shoppilot.db.base import Base
 from shoppilot.db.migrations import migration_config, upgrade_head
@@ -29,7 +30,9 @@ from shoppilot.db.models import (
     User,
     UserCoupon,
 )
+from shoppilot.db.seeder import demo_seed_path, reset_and_load_seed
 from shoppilot.db.session import create_db_engine, get_db_session
+from shoppilot.db.snapshot import export_db_snapshot
 
 BUSINESS_TABLES = {
     "users",
@@ -61,8 +64,11 @@ def test_upgrade_downgrade_and_reapply(tmp_db_url: str, engine: Engine) -> None:
     with engine.connect() as conn:
         assert set(inspect(conn).get_table_names()) == BUSINESS_TABLES | {"alembic_version"}
         context = MigrationContext.configure(conn)
-        assert context.get_current_revision() == "0001_init"
+        assert context.get_current_revision() == "0003_refund_limits"
         assert compare_metadata(context, Base.metadata) == []
+    command.downgrade(migration_config(tmp_db_url), "0001_init")
+    with engine.connect() as conn:
+        assert MigrationContext.configure(conn).get_current_revision() == "0001_init"
     command.downgrade(migration_config(tmp_db_url), "base")
     with engine.connect() as conn:
         assert set(inspect(conn).get_table_names()) <= {"alembic_version"}
@@ -70,6 +76,37 @@ def test_upgrade_downgrade_and_reapply(tmp_db_url: str, engine: Engine) -> None:
     upgrade_head(tmp_db_url)
     with engine.connect() as conn:
         assert set(inspect(conn).get_table_names()) == BUSINESS_TABLES | {"alembic_version"}
+        assert MigrationContext.configure(conn).get_current_revision() == "0003_refund_limits"
+
+
+def test_refund_limit_migration_preserves_populated_order_history(
+    tmp_db_url: str, engine: Engine
+) -> None:
+    config = migration_config(tmp_db_url)
+    command.upgrade(config, "0002_policy_pricing")
+    with Session(engine) as session:
+        reset_and_load_seed(session, demo_seed_path(), Settings(env="test"))
+        before = export_db_snapshot(session)
+    command.upgrade(config, "head")
+    command.downgrade(config, "0002_policy_pricing")
+    command.upgrade(config, "head")
+    with Session(engine) as session:
+        assert export_db_snapshot(session) == before
+        assert session.execute(text("PRAGMA foreign_key_check")).all() == []
+
+        # A legal post-upgrade refund may exceed the historical allocated payment.
+        line = session.get(OrderItem, "paid-headset")
+        assert line is not None
+        line.refunded_cents = line.unit_price_cents * line.qty
+        session.commit()
+        after_refund = export_db_snapshot(session)
+    with pytest.raises(ValueError, match="cannot restore the old cap"):
+        command.downgrade(config, "0002_policy_pricing")
+    with Session(engine) as session:
+        assert export_db_snapshot(session) == after_refund
+        assert MigrationContext.configure(session.connection()).get_current_revision() == (
+            "0003_refund_limits"
+        )
 
 
 def test_sqlite_settings_on_independent_connections(engine: Engine) -> None:
@@ -271,6 +308,72 @@ def test_coupon_has_one_valid_discount(
             pay_rate_bps=rate,
             valid_from=now,
             valid_until=now + timedelta(days=1),
+        )
+    )
+    with pytest.raises(IntegrityError, match="CHECK"):
+        db_session.flush()
+
+
+@pytest.mark.parametrize(
+    ("coupon_type", "shop_id"), [("shop", None), ("platform", "shop")]
+)
+def test_coupon_shop_binding_constraints(
+    db_session: Session, coupon_type: str, shop_id: str | None
+) -> None:
+    now = datetime.now(UTC)
+    db_session.add(
+        Coupon(
+            coupon_id="bad-scope",
+            coupon_type=coupon_type,
+            shop_id=shop_id,
+            min_spend_cents=0,
+            discount_cents=100,
+            valid_from=now,
+            valid_until=now + timedelta(days=1),
+        )
+    )
+    with pytest.raises(IntegrityError, match="CHECK"):
+        db_session.flush()
+
+
+def test_order_item_refund_cannot_exceed_gross_price(db_session: Session) -> None:
+    db_session.add_all(
+        [
+            User(user_id="buyer", name="Buyer", vip_level="regular"),
+            Product(
+                product_id="p",
+                shop_id="shop",
+                name="Item",
+                category="audio",
+                return_policy_tag="seven_day_no_reason",
+            ),
+        ]
+    )
+    db_session.flush()
+    db_session.add_all(
+        [
+            order("o", "buyer"),
+            Sku(
+                sku_id="s",
+                product_id="p",
+                price_cents=500,
+                specs={},
+                available_stock=1,
+                frozen_stock=0,
+                dispatch_within_hours=24,
+            ),
+        ]
+    )
+    db_session.flush()
+    db_session.add(
+        OrderItem(
+            item_id="line",
+            order_id="o",
+            sku_id="s",
+            qty=1,
+            unit_price_cents=500,
+            paid_cents=400,
+            refunded_cents=501,
         )
     )
     with pytest.raises(IntegrityError, match="CHECK"):

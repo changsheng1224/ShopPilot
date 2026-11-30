@@ -4,7 +4,8 @@ import argparse
 import json
 from collections.abc import Mapping
 from datetime import datetime
-from importlib.metadata import distribution
+from enum import StrEnum
+from importlib.resources import files
 from pathlib import Path
 
 import yaml
@@ -37,7 +38,7 @@ def _load_seed(source: SeedSource) -> BusinessSeedFile:
                 return BusinessSeedFile.model_validate(yaml.safe_load(stream))
         raise ValueError(f"Unsupported seed file type: {path.suffix}")
     if isinstance(source, BusinessSeedFile):
-        return BusinessSeedFile.model_validate(source.model_dump())
+        return source
     return BusinessSeedFile.model_validate(source)
 
 
@@ -74,12 +75,21 @@ def reset_and_load_seed(
     return result
 
 
+class BuiltinSeed(StrEnum):
+    DEMO = "demo_base.yaml"
+    POLICY_PRICING = "policy_pricing_cases.yaml"
+
+
+def builtin_seed_path(seed: BuiltinSeed) -> Path:
+    packaged = files("shoppilot").joinpath("seeds", seed.value)
+    if isinstance(packaged, Path) and packaged.is_file():
+        return packaged
+    # Poetry editable installs keep the seed at the project root.
+    return Path(__file__).resolve().parents[3] / "seeds" / seed.value
+
+
 def demo_seed_path() -> Path:
-    relative = Path("seeds/demo_base.yaml")
-    checkout = Path(__file__).resolve().parents[3] / relative
-    if checkout.is_file():
-        return checkout
-    return Path(str(distribution("shoppilot").locate_file(relative)))
+    return builtin_seed_path(BuiltinSeed.DEMO)
 
 
 def main() -> None:

@@ -1,0 +1,105 @@
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from zipfile import ZipFile
+
+
+def test_installed_wheel_runs_bundled_scenarios(tmp_path: Path) -> None:
+    project = Path(__file__).resolve().parents[1]
+    subprocess.run(
+        ["poetry", "build", "--format", "wheel", "--output", str(tmp_path)],
+        cwd=project,
+        check=True,
+    )
+    (wheel,) = tmp_path.glob("*.whl")
+    with ZipFile(wheel) as archive:
+        assert {
+            "shoppilot/seeds/demo_base.yaml",
+            "shoppilot/seeds/policy_pricing_cases.yaml",
+            "shoppilot/contracts/commerce_rules.yaml",
+        }.issubset(archive.namelist())
+        assert not any(name.startswith("seeds/") for name in archive.namelist())
+
+    installed = tmp_path / "installed"
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "install",
+            "--no-index",
+            "--no-deps",
+            "--target",
+            str(installed),
+            str(wheel),
+        ],
+        cwd=tmp_path,
+        check=True,
+    )
+    result = subprocess.run(
+        [sys.executable, "-m", "shoppilot.db.seeder"],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "PYTHONPATH": str(installed),
+            "SHOPPILOT_ENV": "test",
+            "SHOPPILOT_DB_URL": "sqlite:///installed.db",
+        },
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert json.loads(result.stdout)["row_counts"]["orders"] == 4
+    policy = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from shoppilot.contracts.config import load_policy_config; "
+            "print(load_policy_config().model_dump_json())",
+        ],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(installed)},
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert json.loads(policy.stdout)["vip_pay_rate_bps"]["vip"] == 9500
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(installed),
+        "SHOPPILOT_ENV": "test",
+        "SHOPPILOT_DB_URL": "sqlite:///installed.db",
+    }
+    (command,) = installed.rglob("shoppilot-cli.exe" if os.name == "nt" else "shoppilot-cli")
+    verify = subprocess.run(
+        [str(command), "verify-policies"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(verify.stdout)["passed"] == 5
+
+    # Exercise the installed HTTP application against the migrated, temporary database.
+    api = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from fastapi.testclient import TestClient\n"
+            "from shoppilot.api.app import create_app\n"
+            "with TestClient(create_app()) as client:\n"
+            "    result = client.post('/api/debug/reset-seed', "
+            "json={'seed_file':'policy_pricing_cases.yaml'})\n"
+            "    result.raise_for_status()\n"
+            "    print(client.get('/api/debug/orders/bundle').json()['paid_cents'])",
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert api.stdout.strip() == "25600"

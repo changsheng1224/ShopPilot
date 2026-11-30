@@ -11,12 +11,14 @@ def versioned_entity[T: (Order, AfterSales)](
     model: type[T],
     entity_id: str,
     expected_version: int,
+    *,
+    for_update: bool = False,
 ) -> T:
     if type(expected_version) is not int or expected_version < 1:
         raise ShopPilotDomainError(
             ErrorCode.VALIDATION_ERROR, "Expected a positive integer version."
         )
-    entity = session.get(model, entity_id, populate_existing=True)
+    entity = session.get(model, entity_id, populate_existing=True, with_for_update=for_update)
     if entity is None:
         raise ShopPilotDomainError(ErrorCode.NOT_FOUND, f"{model.__tablename__} record not found.")
     if entity.version != expected_version:
@@ -57,9 +59,17 @@ def ensure_order_unshipped(order: Order) -> None:
 def ensure_after_sales_transition(request: AfterSales, target: AfterSalesStatus) -> None:
     edges: dict[str, set[str]] = {
         "APPLIED": {"APPROVED", "REJECTED", "CLOSED"},
-        "APPROVED": {"REFUNDED"} if request.after_sales_type == "REFUND_ONLY" else {"RETURNING"},
+        "APPROVED": (
+            {"REFUNDED", "CLOSED"}
+            if request.after_sales_type == "REFUND_ONLY"
+            else {"RETURNING", "CLOSED"}
+        ),
         "RETURNING": {"RECEIVED"},
-        "RECEIVED": {"CLOSED"} if request.after_sales_type == "EXCHANGE" else {"REFUNDED"},
+        "RECEIVED": (
+            {"CLOSED", "REJECTED"}
+            if request.after_sales_type == "EXCHANGE"
+            else {"REFUNDED", "REJECTED"}
+        ),
         "REJECTED": {"CLOSED"},
         "REFUNDED": {"CLOSED"},
     }

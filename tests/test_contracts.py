@@ -1,9 +1,16 @@
+from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
+from typing import cast
+
 import pytest
 from pydantic import ValidationError
 
 from shoppilot.contracts.common import ApiErrorResponse, MutationResult
-from shoppilot.contracts.dto import ProductDTO, SkuDTO
+from shoppilot.contracts.dto import CouponDTO, ProductDTO, SkuDTO
 from shoppilot.contracts.errors import ErrorCode
+from shoppilot.contracts.policy import EligibilityResult, RefundBreakdownLine, RefundQuote
+from shoppilot.contracts.pricing import CheckoutDraft, PriceQuote
+from shoppilot.contracts.tools import ToolResult
 
 
 def catalog_row(price: object) -> dict[str, object]:
@@ -75,3 +82,100 @@ def test_public_error_code_survives_serialization() -> None:
         "message": "Stale order.",
         "detail": None,
     }
+
+
+def test_sku_specs_are_read_only_and_serialize_as_json_object() -> None:
+    sku = SkuDTO.model_validate(
+        {
+            "sku_id": "black",
+            "product_id": "headphones",
+            "price_cents": 1000,
+            "available_stock": 2,
+            "frozen_stock": 0,
+            "specs": {"color": "black", "size": "std"},
+        }
+    )
+    assert sku.specs == {"color": "black", "size": "std"}
+    assert isinstance(sku.specs, Mapping)
+    with pytest.raises(TypeError):
+        cast(dict[str, str], sku.specs)["color"] = "white"
+    assert sku.model_dump(mode="json")["specs"] == {"color": "black", "size": "std"}
+
+
+def test_v02_policy_pricing_and_tool_contracts_enforce_cents_and_shape() -> None:
+    now = datetime(2026, 1, 15, 12, tzinfo=UTC)
+    coupon = CouponDTO(
+        coupon_id="c1",
+        coupon_type="shop",
+        shop_id="audio",
+        applicable_category="audio",
+        min_spend_cents=1000,
+        discount_cents=200,
+        valid_from=now,
+        valid_until=now + timedelta(days=1),
+    )
+    assert (coupon.shop_id, coupon.applicable_category) == ("audio", "audio")
+    decision = EligibilityResult(
+        eligible=True,
+        decision="allow",
+        policy_rule_id="RETURN_WITHIN_WINDOW",
+        explanation="Within 7-day return window.",
+        facts={"elapsed_hours": 72},
+    )
+    assert decision.decision == "allow"
+    quote = RefundQuote(
+        order_id="o1",
+        order_version=1,
+        item_ids=("i1",),
+        reason_code="NO_REASON",
+        max_refundable_cents=1000,
+        shipping_refund_cents=0,
+        has_freight_insurance=True,
+        return_shipping_payer="insurance",
+        breakdown=(
+            RefundBreakdownLine(kind="item_base", label="item", item_id="i1", amount_cents=1000),
+        ),
+        quoted_at=now,
+        expires_at=now + timedelta(minutes=30),
+        quote_hash="abc123",
+    )
+    assert RefundQuote.model_validate_json(quote.model_dump_json()) == quote
+    with pytest.raises(ValidationError):
+        PriceQuote.model_validate(
+            {
+                "user_id": "buyer",
+                "in_stock": True,
+                "items": [
+                    {
+                        "sku_id": "s1",
+                        "product_id": "p1",
+                        "shop_id": "shop",
+                        "product_name": "Item",
+                        "category": "audio",
+                        "qty": 1,
+                        "unit_price_cents": 100.0,
+                        "subtotal_cents": 100,
+                    }
+                ],
+                "original_total_cents": 100,
+                "discount_total_cents": 0,
+                "final_payable_cents": 100,
+                "price_snapshot_at": now,
+            }
+        )
+    draft = CheckoutDraft(
+        draft_id="d1",
+        quote=PriceQuote(
+            user_id="buyer",
+            in_stock=True,
+            items=(),
+            original_total_cents=0,
+            discount_total_cents=0,
+            final_payable_cents=0,
+            price_snapshot_at=now,
+        ),
+        notice="Confirm on checkout page.",
+    )
+    assert draft.requires_user_checkout_confirmation is True
+    tool = ToolResult(ok=True, tool_name="search_products", risk_level="read", facts={"count": 1})
+    assert tool.model_dump(mode="json")["risk_level"] == "read"

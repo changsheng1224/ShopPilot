@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, ForeignKey, UniqueConstraint, false
+from sqlalchemy import JSON, CheckConstraint, ForeignKey, UniqueConstraint, false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from shoppilot.db.base import Base, Timestamps, UTCDateTime, integer_minimum
@@ -26,6 +26,10 @@ class Order(Timestamps, Base):
     shipping_cents: Mapped[int]
     shipping_address: Mapped[str]
     has_freight_insurance: Mapped[bool] = mapped_column(server_default=false())
+    applied_promotions: Mapped[list[dict[str, object]]] = mapped_column(
+        JSON, default=list, server_default="[]"
+    )
+    cancel_reason: Mapped[str | None] = mapped_column(default=None)
     status: Mapped[str]
     version: Mapped[int] = mapped_column(server_default="1")
     paid_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
@@ -40,6 +44,9 @@ class OrderItem(Timestamps, Base):
         integer_minimum("unit_price_cents"),
         integer_minimum("paid_cents"),
         integer_minimum("refunded_cents"),
+        CheckConstraint(
+            "refunded_cents <= unit_price_cents * qty", name="ck_order_item_refund_cap"
+        ),
         UniqueConstraint("order_id", "item_id", name="uq_item_in_order"),
     )
 

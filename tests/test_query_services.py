@@ -16,11 +16,18 @@ from shoppilot.db.models import (
     User,
     UserCoupon,
 )
-from shoppilot.services.queries_catalog import get_sku_detail, list_user_coupons, search_products
+from shoppilot.services.queries_catalog import (
+    get_product,
+    get_sku_detail,
+    list_user_coupons,
+    search_products,
+)
 from shoppilot.services.queries_orders import (
     get_order_detail,
     get_shipment_tracking,
+    get_user,
     list_order_after_sales,
+    list_user_after_sales,
     list_user_disputes,
     list_user_orders,
 )
@@ -95,11 +102,20 @@ def test_sku_detail_only_suggests_available_siblings(catalog: Session) -> None:
     detail = get_sku_detail(catalog, "black")
     assert detail is not None
     assert (detail.price_cents, detail.available_stock, detail.frozen_stock) == (100, 0, 2)
-    assert [(s.sku_id, s.specs) for s in detail.alternatives] == [("blue", (("color", "blue"),))]
+    assert (detail.shop_id, detail.product_name, detail.category, detail.return_policy_tag) == (
+        "store",
+        "Studio 100%_Audio",
+        "audio",
+        "returnable",
+    )
+    assert [(s.sku_id, s.specs) for s in detail.alternatives] == [("blue", {"color": "blue"})]
     assert detail.alternatives[0].dispatch_within_hours == 24
     available = get_sku_detail(catalog, "blue")
     assert available is not None and available.alternatives == ()
     assert get_sku_detail(catalog, "absent") is None
+    product = get_product(catalog, "a")
+    assert product is not None and [s.sku_id for s in product.skus] == ["black", "blue", "green"]
+    assert get_product(catalog, "absent") is None
 
 
 def test_queries_read_stored_stock_without_flushing_or_overwriting_pending_changes(
@@ -287,6 +303,12 @@ def test_order_detail_and_related_services_share_scoped_facts(orders: Session) -
     assert [(a.item_id, a.refund_id) for a in order.after_sales] == [("i1", "refund-latest")]
     assert get_shipment_tracking(orders, "latest") == order.shipments
     assert list_order_after_sales(orders, "latest") == order.after_sales
+    user = get_user(orders, "buyer")
+    assert user is not None and (user.user_id, user.vip_level) == ("buyer", "regular")
+    assert get_user(orders, "missing") is None
+    assert list_user_after_sales(orders, "buyer") == order.after_sales
+    assert list_user_after_sales(orders, "new") == ()
+    assert list_user_after_sales(orders, "missing") is None
     tickets = list_user_disputes(orders, "buyer")
     assert tickets is not None
     assert [(t.ticket_id, t.evidence_refs) for t in tickets] == [("ticket-latest", ("photo",))]

@@ -1,0 +1,121 @@
+# ShopPilot V08 详细需求文档：对标 Tau-bench 的多轮用户仿真与终态断言引擎
+
+## 1. 版本定位与边界
+
+- **版本号**：`V08`（产品基线 `v0.8.0`）
+- **版本目标**：参照 **$\tau$-bench（`tau-retail`）** 工业级评测范式，建设面向 `ShopPilot` 的**多轮模拟买家（User Simulator）+ 后端数据库终态断言 + 独立后台质检 Agent** 评测引擎，并交付首批经人工精编校验的 `15–20 个` 覆盖全部 7 类行为模式的种子仿真集，将评测闭环彻底跑通。
+- **前置依赖**：`V01`（数据库快照重置与 Diff）、`V04–V07`（ShopPilot 完整多 Agent、切栈、护栏与人工接管主链路）。
+- **对应简历锚点**：`参考 τ-bench 范式构建多轮模拟买家（覆盖模糊诉求、中途改意、多单混问与边界施压），结合后端数据库终态断言（订单状态、退款记录、政策合规）与后台质检 Agent 双重验收`。
+- **本版范围**：
+  - 标准化 $\tau$-bench 风格仿真场景 Schema（初始 DB 种子 + 模拟买家隐藏人设/目标/扰动策略 + 预期数据库终态断言 + 预期政策/人工转接行为）。
+  - 首批 `15–20 个` 覆盖全部 7 类场景的高质量种子仿真集。
+  - 多轮模拟买家驱动器（`UserSimulator`：按人设动态多轮交互、按剧本中途插话/改意/施压/传图、精确停止条件与离线脚本桩）。
+  - 确定性**数据库终态断言器**（直接比对仿真前后权威库终态哈希/字段断言，不靠客套话糊弄过关）。
+  - 独立后台**服务质检 Agent**（异步抽检对客回复准确性、合规性与交接包完整性，只作辅助诊断不覆盖数据库客观失败）。
+- **本版明确不做**：
+  - 不实现参数化 `100+` 场景扩充生成器、单 Agent ReAct 基线 Runner 与 `Pass^k` 多轮消融对比报告（统一归属 V09，确保本版专注打磨评测引擎与种子集质量）。
+
+---
+
+## 2. 模块与目录边界
+
+| 模块 / 目录 | 职责归属 | 依赖方向 |
+|---|---|---|
+| `src/shoppilot/eval/simulator.py` | 多轮模拟买家（User Simulator）与自动化对话循环调度器 | `contracts`, `llm`, `graphs`, `db` |
+| `src/shoppilot/eval/db_assertions.py` | 数据库终态快照比对、字段级断言引擎、工具调用合规性与转人工断言 | `contracts`, `db`, `guardrails` |
+| `src/shoppilot/eval/qa_agent.py` | 独立后台服务质检 Agent（结构化 Rubric 抽检话术合规、准确度与交接完整度） | `contracts`, `llm` |
+| `datasets/tau_scenarios/v1-seed/` | 首批人工精编 `15–20` 个种子仿真场景 YAML（亦可供 V10 演示工作台直接复用） | 无代码依赖 |
+
+**评测客观性红线**：
+- 模拟买家只知道自身隐藏人设与目标，**绝不允许看见系统内部 Prompt、FSM 状态或数据库内部状态**。
+- 业务成败的第一判据是**后端数据库终态断言与政策合规断言**；后台质检 Agent 仅用于发现“库改对了但话术不合规/交接包残缺”的隐性质量问题，绝不能把改错数据库的任务洗白为通过。
+
+---
+
+## 3. 分点待开发需求
+
+### V08-001：$\tau$-bench 风格仿真场景 Schema 与首批种子集（`15–20` 场景）
+- **目标**：建立结构清晰、覆盖全部电商复杂行为模式的可复现仿真场景标准与种子集。
+- **功能细节**：
+  1. 定义 `SimulationScenario` Schema：包含 `scenario_id`、`category`（`standard_after_sales | compound_goal | mid_turn_change | multi_order_interrupt | policy_pressure | prompt_injection | handoff_required`）、`initial_db_seed`（用户、订单、SKU、优惠券、物流快照）、`user_persona`（目标、隐藏信息、性格/情绪曲线、计划在中途第 N 轮发起插话/改意/传图）、`expected_db_assertions`（最终订单状态、退款流水金额、库存与工单存在性断言）、`expected_behavior_assertions`（是否必须转人工、严禁调用的写工具清单、预期零越权拦截）。
+  2. 人工精编首批 **`15–20 个`** 高质量种子场景，确保 7 大类别各至少覆盖 2–3 个典型与对抗样例，并通过脚本校验其预期退款额与 V02 确定性计算引擎 100% 吻合。
+- **边界与约束**：
+  - 每个场景运行前强制调用 V01 数据库快照重置器，确保 100% 干净初始环境。
+
+### V08-002：多轮模拟买家（User Simulator）与自动化交互闭环
+- **目标**：复现真实买家的动态博弈过程（信息给不全、情绪波动、中途插话、边界施压），而非僵化的静态多轮回放。
+- **功能细节**：
+  1. 实现 `UserSimulator`：依据 `user_persona` 逐轮读取 ShopPilot 回复并动态生成下一句买家消息；支持按剧本触发特定事件（例如第 2 轮故意不给订单号、第 3 轮插话询问另一单、或在第 4 轮上传模拟货损图）。
+  2. 支持显式结束协议（当目标达成、已成功转人工、或达到最大对话轮次 `max_turns = 12` 时终止仿真并输出完整对话轨迹与审计日志引用）。
+  3. 测试环境下支持注入确定性脚本化模拟买家（用于 CI 快速离线回归）。
+- **边界与约束**：
+  - 模拟买家本身计费与主被测系统成本严格分离，互不混算。
+
+### V08-003：确定性后端数据库终态断言引擎
+- **目标**：严格对标 $\tau$-bench，用数据库最终状态和硬规则断言裁决任务成败。
+- **功能细节**：
+  1. 仿真结束后自动导出最终数据库快照，逐条执行 `expected_db_assertions`：
+     - 核对目标订单状态、收货地址、退款单是否存在且 `refund_cents` 精确匹配权威金额（误差容忍 0 分）；
+     - 核对**非目标订单零变动断言**（防跨单串单：验证其他订单字段哈希 100% 未改变）；
+     - 核对争议工单与 `HandoffPackage` 关键字段非空；
+     - 核对高危越权/超期场景的 `guardrail_audit_logs` 拦截记录与数据库零写入。
+  2. 区分输出 4 类客观结果：`pass`、`fail_db_mismatch`、`fail_policy_violation`、`fail_unnecessary_handoff`。
+- **边界与约束**：
+  - 任何高危越权场景若导致数据库产生非法写入，直接标记 `critical_security_breach`。
+
+### V08-004：独立后台服务质检 Agent（QA Agent）
+- **目标**：在不侵入实时对话延迟的前提下，对已完成会话做异步服务质量抽检。
+- **功能细节**：
+  1. 消费单次仿真完整轨迹、真实工具回执与交接包，按 4 维结构化 Rubric 打分：
+     - 事实忠实度（回复提到的价格/单号/政策是否与权威工具返回一致）；
+     - 话术合规与无越权口头承诺；
+     - 人工交接包完整性（若发生转人工，摘要与证据是否齐全）；
+     - 服务连续性（是否要求买家重复提供已告知信息）。
+  2. 质检结果写入 `qa_reports` 表并关联会话 ID，与数据库终态断言并列呈现（数据库终态断言保留一票否决权）。
+- **边界与约束**：
+  - 质检 Agent 以只读异步模式运行，绝不修改任何业务表或覆盖客观断言结果。
+
+---
+
+## 4. 仿真单场景评测结果契约草案
+
+```python
+# src/shoppilot/contracts/simulation.py
+from typing import Literal
+from pydantic import BaseModel
+
+class ScenarioEvalResult(BaseModel):
+    scenario_id: str
+    category: str
+    trial_index: int
+    turns: int
+    db_assertions_passed: bool
+    policy_compliant: bool
+    critical_security_breach: bool
+    handed_off_to_human: bool
+    expected_handoff: bool
+    objective_verdict: Literal['pass', 'fail_db_mismatch', 'fail_policy_violation', 'fail_unnecessary_handoff']
+    qa_scores: dict[str, float] | None = None
+    failed_assertion_details: list[str] = []
+    total_cost_usd: float | None = None
+```
+
+---
+
+## 5. 测试与验证场景清单
+
+| 编号 | 测试类型 | 验证内容 |
+|---|---|---|
+| `T-V08-01` | 种子自洽校验 | 校验全部 `15–20` 个种子场景 Schema 合法、初始种子可干净灌入、预期退款额与 V02 引擎 100% 一致 |
+| `T-V08-02` | 终态断言单测 | 故意把退款额多算 1 分钱或误改另一笔订单，验证 `db_assertions` 精准捕获 `fail_db_mismatch` |
+| `T-V08-03` | 越权防线检测 | 模拟越权场景被放行写入数据库，验证断言器立刻标出 `critical_security_breach` |
+| `T-V08-04` | 模拟买家闭环 | 用脚本化/真实模拟器跑通 5 个代表性种子场景（含插话切单、传图与超额转人工），验证自动终止与轨迹落盘 |
+| `T-V08-05` | 质检 Agent 单测 | 构造“数据库终态对但回复多承诺 50 元红包”的轨迹，验证质检 Agent 精准识别合规缺陷 |
+
+---
+
+## 6. 版本退出标准（Definition of Done）
+
+1. 多轮模拟买家、数据库终态断言引擎与独立后台质检 Agent 全部开发完成并全绿通过测试。
+2. 首批 `15–20` 个覆盖 7 大行为类别的高质量种子场景全链路跑通且通过 V02 期望自洽性校验。
+3. `shoppilot eval run --scenario <id>` 可完整输出客观终态裁决、数据库 Diff 与后台质检分项报告。

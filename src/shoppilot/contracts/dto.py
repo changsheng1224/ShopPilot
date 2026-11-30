@@ -1,17 +1,34 @@
 """Read-only views returned by the commerce services."""
 
+from collections.abc import Mapping
 from datetime import datetime
+from types import MappingProxyType
 from typing import Annotated, Literal
 
-from pydantic import Field, StrictInt, field_validator
+from pydantic import AfterValidator, Field, PlainSerializer, StrictInt
 
 from shoppilot.contracts.common import Cents, Identifier, ReadModel
+from shoppilot.contracts.policy import ReasonCode
 
 type Count = Annotated[StrictInt, Field(ge=0)]
 type OrderStatus = Literal["CREATED", "PAID", "SHIPPED", "DELIVERED", "COMPLETED", "CANCELLED"]
 type AfterSalesType = Literal["REFUND_ONLY", "RETURN_REFUND", "EXCHANGE"]
 type AfterSalesStatus = Literal[
     "APPLIED", "APPROVED", "RETURNING", "RECEIVED", "REFUNDED", "REJECTED", "CLOSED"
+]
+
+
+ACTIVE_AFTER_SALES_STATUSES = ("APPLIED", "APPROVED", "RETURNING", "RECEIVED")
+
+
+def _freeze_str_map(value: Mapping[str, str]) -> Mapping[str, str]:
+    return MappingProxyType(dict(sorted(value.items())))
+
+
+FrozenStrMap = Annotated[
+    Mapping[str, str],
+    AfterValidator(_freeze_str_map),
+    PlainSerializer(dict, return_type=dict[str, str]),
 ]
 
 
@@ -28,18 +45,15 @@ class SkuDTO(ReadModel):
     price_cents: Cents
     available_stock: Count
     frozen_stock: Count
-    specs: tuple[tuple[str, str], ...] = ()
+    specs: FrozenStrMap = Field(default_factory=lambda: MappingProxyType({}))
     dispatch_within_hours: Count | None = None
-
-    @field_validator("specs", mode="before")
-    @classmethod
-    def immutable_specs(cls, value: object) -> object:
-        if isinstance(value, dict):
-            return tuple(sorted(value.items()))
-        return value
 
 
 class SkuDetailDTO(SkuDTO):
+    shop_id: Identifier
+    product_name: str
+    category: str
+    return_policy_tag: str
     alternatives: tuple[SkuDTO, ...]
 
 
@@ -55,6 +69,8 @@ class ProductDTO(ReadModel):
 class CouponDTO(ReadModel):
     coupon_id: Identifier
     coupon_type: Literal["platform", "shop", "full_reduction"]
+    shop_id: Identifier | None = None
+    applicable_category: str | None = None
     min_spend_cents: Cents
     valid_from: datetime
     valid_until: datetime
@@ -65,8 +81,16 @@ class CouponDTO(ReadModel):
 
 class UserCouponDTO(CouponDTO):
     user_coupon_id: Identifier
-    shop_id: Identifier | None
     is_redeemed: bool
+
+
+class AppliedPromotionDTO(ReadModel):
+    promotion_id: Identifier
+    promotion_type: Literal["full_reduction", "shop", "platform", "vip"]
+    min_spend_cents: Cents = 0
+    discount_cents: Cents
+    shop_id: Identifier | None = None
+    applicable_category: str | None = None
 
 
 class OrderItemDTO(ReadModel):
@@ -98,6 +122,10 @@ class AfterSalesDTO(ReadModel):
     item_id: Identifier
     after_sales_type: AfterSalesType
     refund_cents: Cents
+    shipping_refund_cents: Cents = 0
+    reason_code: ReasonCode = "OTHER"
+    reason: str = ""
+    target_sku_id: Identifier | None = None
     status: AfterSalesStatus
     version: Count
     return_tracking_no: Identifier | None = None
@@ -122,6 +150,8 @@ class OrderDetailDTO(ReadModel):
     shipping_cents: Cents
     shipping_address: str
     has_freight_insurance: bool
+    applied_promotions: tuple[AppliedPromotionDTO, ...] = ()
+    cancel_reason: str | None = None
     version: Count
     created_at: datetime | None = None
     paid_at: datetime | None = None

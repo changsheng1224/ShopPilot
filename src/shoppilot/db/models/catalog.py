@@ -40,6 +40,12 @@ class Coupon(Timestamps, Base):
         CheckConstraint(
             "coupon_type IN ('platform','shop','full_reduction')", name="ck_coupon_type"
         ),
+        CheckConstraint(
+            "coupon_type != 'shop' OR shop_id IS NOT NULL", name="ck_coupon_shop_required"
+        ),
+        CheckConstraint(
+            "coupon_type != 'platform' OR shop_id IS NULL", name="ck_coupon_platform_no_shop"
+        ),
         integer_minimum("min_spend_cents"),
         integer_minimum("discount_cents"),
         integer_minimum("pay_rate_bps"),
@@ -53,6 +59,7 @@ class Coupon(Timestamps, Base):
     coupon_id: Mapped[str] = mapped_column(primary_key=True)
     coupon_type: Mapped[str]
     shop_id: Mapped[str | None]
+    applicable_category: Mapped[str | None] = mapped_column(default=None)
     min_spend_cents: Mapped[int]
     discount_cents: Mapped[int | None]
     pay_rate_bps: Mapped[int | None]

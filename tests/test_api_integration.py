@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import OperationalError
 
 from shoppilot.api.app import create_app
 from shoppilot.config import Settings
@@ -26,7 +27,11 @@ def client(tmp_db_url: str) -> Iterator[TestClient]:
 def test_seed_query_and_snapshot_through_http(client: TestClient) -> None:
     health = client.get("/health")
     assert health.status_code == 200
-    assert health.json() == {"status": "ok", "db_connected": True, "schema_version": "0001_init"}
+    assert health.json() == {
+        "status": "ok",
+        "db_connected": True,
+        "schema_version": "0003_refund_limits",
+    }
     reset = client.post(RESET, json=SEED)
     assert reset.status_code == 200
     assert reset.json()["row_counts"]["orders"] == 4
@@ -42,9 +47,9 @@ def test_seed_query_and_snapshot_through_http(client: TestClient) -> None:
     )
     assert catalog.status_code == 200
     assert [
-        (p["product_id"], [(s["sku_id"], s["available_stock"]) for s in p["skus"]])
+        (p["product_id"], [(s["sku_id"], s["available_stock"], s["specs"]) for s in p["skus"]])
         for p in catalog.json()
-    ] == [("headset", [("black", 0), ("white", 12)])]
+    ] == [("headset", [("black", 0, {"颜色": "黑色"}), ("white", 12, {"颜色": "白色"})])]
     orders = client.get("/api/debug/users/buyer/orders", params={"status": "PAID", "limit": 1})
     assert orders.status_code == 200 and [o["order_id"] for o in orders.json()] == [
         "awaiting-dispatch"
@@ -90,6 +95,7 @@ def test_bad_query_returns_structured_validation_error(client: TestClient, route
         {},
         {"seed_file": "other.yaml"},
         {"seed_file": "samples/demo_base.yaml"},
+        {"seed_file": "../seeds/policy_pricing_cases.yaml"},
         {"seed_file": "demo_base.yaml", "extra": True},
     ],
 )
@@ -97,6 +103,16 @@ def test_reset_only_accepts_the_named_fixture(client: TestClient, body: dict[str
     response = client.post(RESET, json=body)
     assert response.status_code == 422 and response.json()["error_code"] == "VALIDATION_ERROR"
     assert client.get("/api/debug/products").json() == []
+
+
+def test_switch_between_bundled_scenarios(client: TestClient) -> None:
+    seed = {"seed_file": "policy_pricing_cases.yaml"}
+    first = client.post(RESET, json=seed)
+    assert first.status_code == 200
+    assert client.get("/api/debug/orders/bundle").json()["paid_cents"] == 25600
+    assert client.post(RESET, json=SEED).status_code == 200
+    assert client.get("/api/debug/orders/bundle").status_code == 404
+    assert client.post(RESET, json=seed).json()["db_state_hash"] == first.json()["db_state_hash"]
 
 
 def test_production_refuses_reset_before_opening_database(tmp_db_url: str) -> None:
@@ -173,3 +189,23 @@ def test_openapi_documents_routes_and_actual_error_models(client: TestClient) ->
         "application/json"
     ]["schema"]
     assert product_schema["items"]["$ref"].endswith("/ProductDTO")
+    sku_specs_schema = doc["components"]["schemas"]["SkuDTO"]["properties"]["specs"]
+    assert sku_specs_schema["type"] == "object"
+
+
+def test_health_reports_unavailable_when_database_fails(tmp_db_url: str) -> None:
+    app = create_app(Settings(env="test", db_url=tmp_db_url))
+
+    class BrokenSession:
+        def connection(self) -> None:
+            raise OperationalError("SELECT 1", {}, Exception("db down"))
+
+    app.dependency_overrides[get_db_session] = lambda: BrokenSession()
+    with TestClient(app) as web:
+        response = web.get("/health")
+    assert response.status_code == 503
+    assert response.json() == {
+        "status": "unavailable",
+        "db_connected": False,
+        "schema_version": None,
+    }

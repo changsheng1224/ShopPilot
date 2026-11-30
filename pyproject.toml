@@ -13,14 +13,18 @@ dependencies = [
     "pyyaml>=6,<7",
 ]
 
+[project.scripts]
+shoppilot-cli = "shoppilot.cli:main"
+
 [tool.poetry]
 packages = [
     { include = "shoppilot", from = "src" },
     { include = "alembic", to = "shoppilot/db" },
+    { include = "seeds/demo_base.yaml", to = "shoppilot" },
+    { include = "seeds/policy_pricing_cases.yaml", to = "shoppilot" },
 ]
 include = [
     { path = "alembic.ini", format = "sdist" },
-    { path = "seeds/demo_base.yaml", format = ["sdist", "wheel"] },
 ]
 
 [tool.poetry.group.dev.dependencies]

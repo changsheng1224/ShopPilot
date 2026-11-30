@@ -1,4 +1,4 @@
-from typing import Annotated, Literal, Self
+from typing import Annotated, Self
 
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import Field, model_validator
@@ -8,7 +8,7 @@ from shoppilot.config import Settings, require_resettable_env
 from shoppilot.contracts.common import ApiErrorResponse, ReadModel
 from shoppilot.contracts.dto import OrderDetailDTO, OrderStatus, OrderSummaryDTO, ProductDTO
 from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
-from shoppilot.db.seeder import SeedLoadResult, demo_seed_path, reset_and_load_seed
+from shoppilot.db.seeder import BuiltinSeed, SeedLoadResult, builtin_seed_path, reset_and_load_seed
 from shoppilot.db.session import get_db_session
 from shoppilot.db.snapshot import Snapshot, export_db_snapshot
 from shoppilot.services.queries_catalog import search_products
@@ -38,7 +38,7 @@ class ProductFilters(ReadModel):
 
 
 class ResetSeedRequest(ReadModel):
-    seed_file: Literal["demo_base.yaml"]
+    seed_file: BuiltinSeed
 
 
 def resettable_settings(request: Request) -> Settings:
@@ -94,5 +94,4 @@ def reset_seed(
     settings: Annotated[Settings, Depends(resettable_settings)],
     session: DbSession,
 ) -> SeedLoadResult:
-    # The request's literal allowlist selects the single bundled fixture.
-    return reset_and_load_seed(session, demo_seed_path(), settings)
+    return reset_and_load_seed(session, builtin_seed_path(seed.seed_file), settings)
