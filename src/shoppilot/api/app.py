@@ -2,6 +2,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime
 from functools import partial
+from importlib.metadata import version
 
 from fastapi import FastAPI
 
@@ -46,7 +47,7 @@ def create_app(
 
     app = FastAPI(
         title="ShopPilot",
-        version="0.2.0",
+        version=version("shoppilot"),
         lifespan=lifespan,
         responses={500: {"model": ApiErrorResponse}},
     )
