@@ -348,7 +348,7 @@ def test_interrupted_first_turn_resumes_for_original_buyer_only(config: Settings
         assert web.post(CHAT, json={**REQUEST, "user_id": "member"}).status_code == 404
         resumed = web.post(DEBUG, json=REQUEST)
         assert resumed.is_success, resumed.text
-        assert resumed.json()["trace"]["turn_index"] == 1
+        assert resumed.json()["trace"]["turn_index"] == 2
 
 
 @pytest.mark.parametrize("interrupted", ["read", "write_proposal", "expired_write"])

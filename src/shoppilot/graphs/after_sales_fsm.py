@@ -137,8 +137,8 @@ def invoke_after_sales_turn(
                 resumed = cast(
                     AfterSalesState, graph.invoke(None, config, context=context, durability="sync")
                 )
-                # A message sent before seeing this reply cannot answer it.
-                if resumed["fsm_state"] not in ("SETTLED", "ESCALATED"):
+                # A message sent before this confirmation card cannot authorize its terms.
+                if resumed["fsm_state"] == "AWAITING_USER_CONFIRM":
                     return resumed
     # LangGraph types its mapping output generically even with a declared output_schema.
     return cast(
