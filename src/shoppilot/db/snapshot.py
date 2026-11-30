@@ -37,7 +37,8 @@ def _canonical_json(value: object) -> str:
 
 def _json_value(value: object) -> JsonValue:
     if isinstance(value, datetime):
-        return value.astimezone(UTC).isoformat()
+        utc_value = value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+        return utc_value.isoformat()
     if value is None or isinstance(value, (str, int, float, bool)):
         return value
     if isinstance(value, list):

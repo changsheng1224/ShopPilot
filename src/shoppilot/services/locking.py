@@ -57,9 +57,17 @@ def ensure_order_unshipped(order: Order) -> None:
 def ensure_after_sales_transition(request: AfterSales, target: AfterSalesStatus) -> None:
     edges: dict[str, set[str]] = {
         "APPLIED": {"APPROVED", "REJECTED", "CLOSED"},
-        "APPROVED": {"REFUNDED"} if request.after_sales_type == "REFUND_ONLY" else {"RETURNING"},
+        "APPROVED": (
+            {"REFUNDED", "CLOSED"}
+            if request.after_sales_type == "REFUND_ONLY"
+            else {"RETURNING", "CLOSED"}
+        ),
         "RETURNING": {"RECEIVED"},
-        "RECEIVED": {"CLOSED"} if request.after_sales_type == "EXCHANGE" else {"REFUNDED"},
+        "RECEIVED": (
+            {"CLOSED", "REJECTED"}
+            if request.after_sales_type == "EXCHANGE"
+            else {"REFUNDED", "REJECTED"}
+        ),
         "REJECTED": {"CLOSED"},
         "REFUNDED": {"CLOSED"},
     }

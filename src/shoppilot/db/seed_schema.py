@@ -8,6 +8,7 @@ from pydantic import AfterValidator, BeforeValidator, Field, StrictBool, StrictI
 from shoppilot.contracts.common import Cents, Identifier, ReadModel
 from shoppilot.contracts.dto import (
     AfterSalesDTO,
+    AppliedPromotionDTO,
     Count,
     CouponDTO,
     DisputeTicketDTO,
@@ -53,7 +54,6 @@ class SkuSeed(ReadModel):
 
 
 class CouponSeed(CouponDTO):
-    shop_id: Identifier | None = None
     valid_from: SeedTime
     valid_until: SeedTime
 
@@ -63,6 +63,10 @@ class CouponSeed(CouponDTO):
             raise ValueError("Choose exactly one of discount_cents and pay_rate_bps.")
         if self.valid_from >= self.valid_until:
             raise ValueError("Coupon validity must end after it starts.")
+        if self.coupon_type == "shop" and self.shop_id is None:
+            raise ValueError("Shop coupons require shop_id.")
+        if self.coupon_type == "platform" and self.shop_id is not None:
+            raise ValueError("Platform coupons cannot bind to a shop_id.")
         return self
 
 
@@ -82,6 +86,8 @@ class OrderSeed(ReadModel):
     shipping_cents: Cents
     shipping_address: str
     has_freight_insurance: StrictBool = False
+    applied_promotions: tuple[AppliedPromotionDTO, ...] = ()
+    cancel_reason: str | None = None
     version: Version = 1
     created_at: SeedTime | None = None
     paid_at: SeedTime | None = None
@@ -94,6 +100,9 @@ class OrderSeed(ReadModel):
 
     def database_row(self, anchor: datetime) -> dict[str, object]:
         row = self.model_dump()
+        row["applied_promotions"] = [
+            promo.model_dump(mode="json") for promo in self.applied_promotions
+        ]
         times = []
         for event in ("created", "paid", "shipped", "delivered"):
             field = event + "_at"
@@ -115,6 +124,12 @@ class OrderSeed(ReadModel):
 class OrderItemSeed(OrderItemDTO):
     order_id: Identifier
     refunded_cents: Cents = 0
+
+    @model_validator(mode="after")
+    def check_refund_cap(self) -> Self:
+        if self.refunded_cents > self.paid_cents:
+            raise ValueError("refunded_cents cannot exceed paid_cents.")
+        return self
 
 
 class AfterSalesSeed(AfterSalesDTO):
@@ -161,6 +176,8 @@ class BusinessSeedFile(ReadModel):
                 targets = {tuple(row[ref.column.name] for ref in refs) for row in rows[parent]}
                 for row in records:
                     key = tuple(row[ref.parent.name] for ref in refs)
+                    if any(part is None for part in key):
+                        continue
                     if key not in targets:
                         raise ValueError(f"{table.name} refers to missing {parent} key {key!r}.")
         return self

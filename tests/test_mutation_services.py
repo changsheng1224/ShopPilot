@@ -278,21 +278,105 @@ def test_return_requires_tracking_and_receipt_before_completion(
     ) == (200 if kind == "RETURN_REFUND" else 0)
 
 
-def test_refund_cap_rechecked_at_settlement_and_excess_is_rolled_back(commerce: Session) -> None:
+def test_refund_cap_blocks_inflight_overcommit_and_rechecks_at_settlement(
+    commerce: Session,
+) -> None:
     first = apply(commerce, amount=300)
-    second = apply(commerce, key="second", amount=250, version=2)
+    with pytest.raises(ShopPilotDomainError) as overcommit:
+        apply(commerce, key="second", amount=250, version=2)
+    assert overcommit.value.error_code is ErrorCode.INVALID_STATE
     first_approved = advance(commerce, first, "APPROVED")
-    second_approved = advance(commerce, second, "APPROVED")
     advance(commerce, first_approved, "REFUNDED")
+    # Defense-in-depth: even if an approved record exceeds remaining balance, settlement rolls back.
+    commerce.add(
+        AfterSales(
+            after_sales_id="seeded-excess",
+            order_id="shipped",
+            item_id="item-shipped",
+            after_sales_type="REFUND_ONLY",
+            refund_cents=250,
+            status="APPROVED",
+            version=2,
+        )
+    )
+    commerce.commit()
     with pytest.raises(ShopPilotDomainError) as cap:
-        advance(commerce, second_approved, "REFUNDED")
+        advance_after_sales_status(
+            commerce,
+            idempotency_key="settle-excess",
+            after_sales_id="seeded-excess",
+            expected_version=2,
+            target_status="REFUNDED",
+        )
     assert cap.value.error_code is ErrorCode.INVALID_STATE
-    row = commerce.get(AfterSales, second.entity_id)
+    row = commerce.get(AfterSales, "seeded-excess")
     assert row and (row.status, row.version, row.refund_id) == ("APPROVED", 2, None)
     assert (
         commerce.scalar(select(OrderItem.refunded_cents).where(OrderItem.item_id == "item-shipped"))
         == 300
     )
+
+
+def test_unshipped_order_blocks_return_exchange_and_post_refund_cancel(commerce: Session) -> None:
+    kinds: tuple[AfterSalesType, ...] = ("RETURN_REFUND", "EXCHANGE")
+    for kind in kinds:
+        with pytest.raises(ShopPilotDomainError) as err:
+            create_after_sales_request(
+                commerce,
+                idempotency_key=f"paid-{kind}",
+                order_id="paid",
+                item_id="item-paid",
+                expected_order_version=1,
+                after_sales_type=kind,
+                refund_cents=0 if kind == "EXCHANGE" else 100,
+                reason="early",
+            )
+        assert err.value.error_code is ErrorCode.INVALID_STATE
+    refund_req = create_after_sales_request(
+        commerce,
+        idempotency_key="paid-refund-only",
+        order_id="paid",
+        item_id="item-paid",
+        expected_order_version=1,
+        after_sales_type="REFUND_ONLY",
+        refund_cents=100,
+        reason="partial",
+        reason_code="NO_REASON",
+    )
+    saved = commerce.get(AfterSales, refund_req.entity_id)
+    assert saved is not None and (saved.reason_code, saved.reason) == ("NO_REASON", "partial")
+    with pytest.raises(ShopPilotDomainError) as blocked:
+        cancel_order(
+            commerce,
+            idempotency_key="cancel-after-as",
+            order_id="paid",
+            expected_version=2,
+            reason="try cancel",
+        )
+    assert blocked.value.error_code is ErrorCode.INVALID_STATE
+
+
+def test_after_sales_type_amount_rules_and_recovery_transitions(commerce: Session) -> None:
+    with pytest.raises(ShopPilotDomainError) as zero_refund:
+        apply(commerce, key="zero", amount=0, kind="REFUND_ONLY")
+    assert zero_refund.value.error_code is ErrorCode.VALIDATION_ERROR
+    with pytest.raises(ShopPilotDomainError) as cash_exchange:
+        apply(commerce, key="cash-ex", amount=10, kind="EXCHANGE")
+    assert cash_exchange.value.error_code is ErrorCode.VALIDATION_ERROR
+    approved_ret = advance(commerce, apply(commerce, key="ret1", kind="RETURN_REFUND"), "APPROVED")
+    # Overlapping return on same item is rejected while an active return exists.
+    with pytest.raises(ShopPilotDomainError) as overlap:
+        apply(commerce, key="ret2", kind="REFUND_ONLY", amount=10, version=2)
+    assert overlap.value.error_code is ErrorCode.INVALID_STATE
+    # Approved return can be closed if buyer withdraws.
+    closed = advance(commerce, approved_ret, "CLOSED")
+    assert closed.new_version == 3
+    # Warehouse can reject an inspected return at RECEIVED.
+    second = apply(commerce, key="ret3", kind="RETURN_REFUND", amount=100, version=2)
+    receiving = advance(commerce, advance(commerce, second, "APPROVED"), "RETURNING", "trk-2")
+    received = advance(commerce, receiving, "RECEIVED")
+    rejected = advance(commerce, received, "REJECTED")
+    assert rejected.new_version == 5
 
 
 def test_ticket_checks_ownership_and_leaves_order_version_untouched(commerce: Session) -> None:

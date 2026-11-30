@@ -9,9 +9,19 @@ from shoppilot.contracts.dto import (
     OrderStatus,
     OrderSummaryDTO,
     ShipmentDTO,
+    UserDTO,
 )
 from shoppilot.db.models import AfterSales, DisputeTicket, Order, OrderItem, Shipment, User
 from shoppilot.services._query_support import check_nonnegative, exists_by_id, read_views
+
+
+def get_user(session: Session, user_id: str) -> UserDTO | None:
+    row = (
+        session.connection()
+        .execute(select(User.__table__).where(User.user_id == user_id))
+        .one_or_none()
+    )
+    return None if row is None else UserDTO.model_validate(row)
 
 
 def list_user_orders(
@@ -65,6 +75,8 @@ def get_order_detail(session: Session, order_id: str) -> OrderDetailDTO | None:
                 Order.shipping_cents,
                 Order.shipping_address,
                 Order.has_freight_insurance,
+                Order.applied_promotions,
+                Order.cancel_reason,
                 Order.version,
                 Order.created_at,
                 Order.paid_at,
@@ -102,6 +114,18 @@ def list_order_after_sales(session: Session, order_id: str) -> tuple[AfterSalesD
     if not exists_by_id(session, Order.order_id, order_id):
         return None
     return _after_sales(session, order_id)
+
+
+def list_user_after_sales(session: Session, user_id: str) -> tuple[AfterSalesDTO, ...] | None:
+    if not exists_by_id(session, User.user_id, user_id):
+        return None
+    query = (
+        select(AfterSales.__table__)
+        .join(Order, Order.order_id == AfterSales.order_id)
+        .where(Order.user_id == user_id)
+        .order_by(AfterSales.after_sales_id)
+    )
+    return read_views(session, query, AfterSalesDTO)
 
 
 def list_user_disputes(session: Session, user_id: str) -> tuple[DisputeTicketDTO, ...] | None:

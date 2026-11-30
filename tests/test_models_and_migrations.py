@@ -61,8 +61,11 @@ def test_upgrade_downgrade_and_reapply(tmp_db_url: str, engine: Engine) -> None:
     with engine.connect() as conn:
         assert set(inspect(conn).get_table_names()) == BUSINESS_TABLES | {"alembic_version"}
         context = MigrationContext.configure(conn)
-        assert context.get_current_revision() == "0001_init"
+        assert context.get_current_revision() == "0002_policy_pricing"
         assert compare_metadata(context, Base.metadata) == []
+    command.downgrade(migration_config(tmp_db_url), "0001_init")
+    with engine.connect() as conn:
+        assert MigrationContext.configure(conn).get_current_revision() == "0001_init"
     command.downgrade(migration_config(tmp_db_url), "base")
     with engine.connect() as conn:
         assert set(inspect(conn).get_table_names()) <= {"alembic_version"}
@@ -70,6 +73,7 @@ def test_upgrade_downgrade_and_reapply(tmp_db_url: str, engine: Engine) -> None:
     upgrade_head(tmp_db_url)
     with engine.connect() as conn:
         assert set(inspect(conn).get_table_names()) == BUSINESS_TABLES | {"alembic_version"}
+        assert MigrationContext.configure(conn).get_current_revision() == "0002_policy_pricing"
 
 
 def test_sqlite_settings_on_independent_connections(engine: Engine) -> None:
@@ -271,6 +275,72 @@ def test_coupon_has_one_valid_discount(
             pay_rate_bps=rate,
             valid_from=now,
             valid_until=now + timedelta(days=1),
+        )
+    )
+    with pytest.raises(IntegrityError, match="CHECK"):
+        db_session.flush()
+
+
+@pytest.mark.parametrize(
+    ("coupon_type", "shop_id"), [("shop", None), ("platform", "shop")]
+)
+def test_coupon_shop_binding_constraints(
+    db_session: Session, coupon_type: str, shop_id: str | None
+) -> None:
+    now = datetime.now(UTC)
+    db_session.add(
+        Coupon(
+            coupon_id="bad-scope",
+            coupon_type=coupon_type,
+            shop_id=shop_id,
+            min_spend_cents=0,
+            discount_cents=100,
+            valid_from=now,
+            valid_until=now + timedelta(days=1),
+        )
+    )
+    with pytest.raises(IntegrityError, match="CHECK"):
+        db_session.flush()
+
+
+def test_order_item_refund_cannot_exceed_paid_cents(db_session: Session) -> None:
+    db_session.add_all(
+        [
+            User(user_id="buyer", name="Buyer", vip_level="regular"),
+            Product(
+                product_id="p",
+                shop_id="shop",
+                name="Item",
+                category="audio",
+                return_policy_tag="seven_day_no_reason",
+            ),
+        ]
+    )
+    db_session.flush()
+    db_session.add_all(
+        [
+            order("o", "buyer"),
+            Sku(
+                sku_id="s",
+                product_id="p",
+                price_cents=500,
+                specs={},
+                available_stock=1,
+                frozen_stock=0,
+                dispatch_within_hours=24,
+            ),
+        ]
+    )
+    db_session.flush()
+    db_session.add(
+        OrderItem(
+            item_id="line",
+            order_id="o",
+            sku_id="s",
+            qty=1,
+            unit_price_cents=500,
+            paid_cents=400,
+            refunded_cents=401,
         )
     )
     with pytest.raises(IntegrityError, match="CHECK"):

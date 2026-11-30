@@ -37,7 +37,7 @@ def _load_seed(source: SeedSource) -> BusinessSeedFile:
                 return BusinessSeedFile.model_validate(yaml.safe_load(stream))
         raise ValueError(f"Unsupported seed file type: {path.suffix}")
     if isinstance(source, BusinessSeedFile):
-        return BusinessSeedFile.model_validate(source.model_dump())
+        return source
     return BusinessSeedFile.model_validate(source)
 
 

@@ -1,6 +1,6 @@
 import hashlib
 import json
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -15,7 +15,12 @@ from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
 from shoppilot.db.models import IdempotencyRecord, Order, User
 from shoppilot.db.seed_schema import BusinessSeedFile
 from shoppilot.db.seeder import reset_and_load_seed
-from shoppilot.db.snapshot import compute_db_state_hash, diff_db_snapshots, export_db_snapshot
+from shoppilot.db.snapshot import (
+    _json_value,
+    compute_db_state_hash,
+    diff_db_snapshots,
+    export_db_snapshot,
+)
 from shoppilot.services.mutations import (
     cancel_order,
     create_after_sales_request,
@@ -135,6 +140,10 @@ def test_cancel_diff_includes_status_and_inventory(db_session: Session, settings
         "before": "PAID",
         "after": "CANCELLED",
     }
+    assert changes["orders"]["awaiting-dispatch"]["fields"]["cancel_reason"] == {
+        "before": None,
+        "after": "演练取消",
+    }
     assert changes["skus"]["pouch"]["fields"]["available_stock"] == {"before": 20, "after": 22}
 
 
@@ -177,6 +186,7 @@ def test_reject_prod_before_reading_source(
         ("skus", "price_cents", 100.5),
         ("order_items", "paid_cents", True),
         ("coupons", "pay_rate_bps", 9000),
+        ("order_items", "refunded_cents", 99999),
         ("orders", "paid_at", "2026-01-02T10:00:00Z"),
     ],
 )
@@ -241,4 +251,7 @@ def test_hash_and_composite_keys_are_unambiguous(db_session: Session, settings: 
     assert compute_db_state_hash(snapshot) == hashlib.sha256(encoded).hexdigest()
     assert (
         db_session.scalar(select(Order.version).where(Order.order_id == "awaiting-dispatch")) == 1
+    )
+    assert _json_value(datetime(2026, 1, 15, 12, 0)) == _json_value(
+        datetime(2026, 1, 15, 12, 0, tzinfo=UTC)
     )

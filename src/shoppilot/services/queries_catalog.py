@@ -88,19 +88,74 @@ def search_products(
     return tuple(results)
 
 
+def get_product(session: Session, product_id: str) -> ProductDTO | None:
+    header = (
+        session.connection()
+        .execute(
+            select(
+                Product.product_id,
+                Product.shop_id,
+                Product.name,
+                Product.category,
+                Product.return_policy_tag,
+            ).where(Product.product_id == product_id)
+        )
+        .one_or_none()
+    )
+    if header is None:
+        return None
+    skus = read_views(
+        session,
+        select(Sku.__table__).where(Sku.product_id == product_id).order_by(Sku.sku_id),
+        SkuDTO,
+    )
+    return ProductDTO(
+        product_id=header.product_id,
+        shop_id=header.shop_id,
+        name=header.name,
+        category=header.category,
+        return_policy_tag=header.return_policy_tag,
+        skus=skus,
+    )
+
+
 def get_sku_detail(session: Session, sku_id: str) -> SkuDetailDTO | None:
-    product = select(Sku.product_id).where(Sku.sku_id == sku_id).correlate(None).scalar_subquery()
+    product = (
+        session.connection()
+        .execute(
+            select(
+                Product.product_id,
+                Product.shop_id,
+                Product.name,
+                Product.category,
+                Product.return_policy_tag,
+            )
+            .join(Sku, Sku.product_id == Product.product_id)
+            .where(Sku.sku_id == sku_id)
+        )
+        .one_or_none()
+    )
+    if product is None:
+        return None
     variants = read_views(
         session,
         select(Sku.__table__)
-        .where(Sku.product_id == product, or_(Sku.sku_id == sku_id, Sku.available_stock > 0))
+        .where(
+            Sku.product_id == product.product_id,
+            or_(Sku.sku_id == sku_id, Sku.available_stock > 0),
+        )
         .order_by(Sku.sku_id),
         SkuDTO,
     )
     for sku in variants:
         if sku.sku_id == sku_id:
             return SkuDetailDTO(
-                **sku.model_dump(), alternatives=tuple(v for v in variants if v.sku_id != sku_id)
+                **sku.model_dump(),
+                shop_id=product.shop_id,
+                product_name=product.name,
+                category=product.category,
+                return_policy_tag=product.return_policy_tag,
+                alternatives=tuple(v for v in variants if v.sku_id != sku_id),
             )
     return None
 

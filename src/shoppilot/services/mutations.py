@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from shoppilot.contracts.common import MutationResult
 from shoppilot.contracts.dto import AfterSalesStatus, AfterSalesType
 from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
+from shoppilot.contracts.policy import ReasonCode
 from shoppilot.db.models import AfterSales, DisputeTicket, Order, OrderItem, Sku
 from shoppilot.services.idempotency import execute_idempotent
 from shoppilot.services.locking import (
@@ -16,6 +17,20 @@ from shoppilot.services.locking import (
     ensure_order_unshipped,
     update_with_optimistic_lock,
     versioned_entity,
+)
+
+_ACTIVE_AFTER_SALES_STATUSES = ("APPLIED", "APPROVED", "RETURNING", "RECEIVED")
+_CANCEL_BLOCKING_AFTER_SALES_STATUSES = (*_ACTIVE_AFTER_SALES_STATUSES, "REFUNDED")
+_VALID_REASON_CODES = frozenset(
+    {
+        "NO_REASON",
+        "QUALITY_DEFECT",
+        "DAMAGED",
+        "WRONG_ITEM",
+        "NOT_AS_DESCRIBED",
+        "DELAYED",
+        "OTHER",
+    }
 )
 
 
@@ -75,9 +90,24 @@ def cancel_order(
         _require_text(order_id, reason)
         order = versioned_entity(session, Order, order_id, expected_version)
         ensure_order_unshipped(order)
+        blocking_case = session.scalar(
+            select(AfterSales.after_sales_id).where(
+                AfterSales.order_id == order_id,
+                AfterSales.status.in_(_CANCEL_BLOCKING_AFTER_SALES_STATUSES),
+            )
+        )
+        if blocking_case is not None:
+            raise ShopPilotDomainError(
+                ErrorCode.INVALID_STATE,
+                "Cannot cancel an order with active or refunded after-sales cases.",
+            )
         deducted = order.status == "PAID"
         version = update_with_optimistic_lock(
-            session, Order, order_id, expected_version, {"status": "CANCELLED"}
+            session,
+            Order,
+            order_id,
+            expected_version,
+            {"status": "CANCELLED", "cancel_reason": reason},
         )
         if deducted:
             quantities = (
@@ -103,6 +133,43 @@ def cancel_order(
     )
 
 
+def _validate_after_sales_inputs(
+    after_sales_type: AfterSalesType,
+    refund_cents: int,
+    shipping_refund_cents: int,
+    reason_code: ReasonCode,
+    target_sku_id: str | None,
+) -> None:
+    if type(refund_cents) is not int or refund_cents < 0:
+        raise ShopPilotDomainError(
+            ErrorCode.VALIDATION_ERROR, "Expected nonnegative integer cents."
+        )
+    if type(shipping_refund_cents) is not int or shipping_refund_cents < 0:
+        raise ShopPilotDomainError(
+            ErrorCode.VALIDATION_ERROR, "Expected nonnegative integer shipping refund cents."
+        )
+    if after_sales_type not in {"REFUND_ONLY", "RETURN_REFUND", "EXCHANGE"}:
+        raise ShopPilotDomainError(ErrorCode.VALIDATION_ERROR, "Unknown after-sales type.")
+    if reason_code not in _VALID_REASON_CODES:
+        raise ShopPilotDomainError(ErrorCode.VALIDATION_ERROR, "Unknown after-sales reason code.")
+    if after_sales_type == "EXCHANGE":
+        if refund_cents != 0 or shipping_refund_cents != 0:
+            raise ShopPilotDomainError(
+                ErrorCode.VALIDATION_ERROR, "Exchange requests cannot include cash refunds."
+            )
+        if target_sku_id is not None:
+            _require_text(target_sku_id)
+    else:
+        if refund_cents + shipping_refund_cents <= 0:
+            raise ShopPilotDomainError(
+                ErrorCode.VALIDATION_ERROR, "Refund requests must request a positive amount."
+            )
+        if target_sku_id is not None:
+            raise ShopPilotDomainError(
+                ErrorCode.VALIDATION_ERROR, "Only exchange requests may specify a target SKU."
+            )
+
+
 def create_after_sales_request(
     session: Session,
     *,
@@ -113,19 +180,23 @@ def create_after_sales_request(
     after_sales_type: AfterSalesType,
     refund_cents: int,
     reason: str,
+    reason_code: ReasonCode = "OTHER",
+    target_sku_id: str | None = None,
+    shipping_refund_cents: int = 0,
 ) -> MutationResult:
     def action() -> MutationResult:
         _require_text(order_id, item_id, reason)
-        if type(refund_cents) is not int or refund_cents < 0:
-            raise ShopPilotDomainError(
-                ErrorCode.VALIDATION_ERROR, "Expected nonnegative integer cents."
-            )
-        if after_sales_type not in {"REFUND_ONLY", "RETURN_REFUND", "EXCHANGE"}:
-            raise ShopPilotDomainError(ErrorCode.VALIDATION_ERROR, "Unknown after-sales type.")
+        _validate_after_sales_inputs(
+            after_sales_type, refund_cents, shipping_refund_cents, reason_code, target_sku_id
+        )
         order = versioned_entity(session, Order, order_id, expected_order_version)
         if order.status in {"CREATED", "CANCELLED"}:
             raise ShopPilotDomainError(
                 ErrorCode.INVALID_STATE, "Order cannot accept an after-sales request."
+            )
+        if order.status == "PAID" and after_sales_type in {"RETURN_REFUND", "EXCHANGE"}:
+            raise ShopPilotDomainError(
+                ErrorCode.INVALID_STATE, "Unshipped orders cannot accept return or exchange."
             )
         item = session.scalar(
             select(OrderItem)
@@ -134,10 +205,40 @@ def create_after_sales_request(
         )
         if item is None:
             raise ShopPilotDomainError(ErrorCode.NOT_FOUND, "Item not found on this order.")
-        if refund_cents > item.paid_cents - item.refunded_cents:
+        if target_sku_id is not None:
+            if session.scalar(select(Sku.sku_id).where(Sku.sku_id == target_sku_id)) is None:
+                raise ShopPilotDomainError(ErrorCode.NOT_FOUND, "Target SKU not found.")
+        in_flight = session.execute(
+            select(AfterSales.after_sales_type, AfterSales.refund_cents).where(
+                AfterSales.order_id == order_id,
+                AfterSales.item_id == item_id,
+                AfterSales.status.in_(_ACTIVE_AFTER_SALES_STATUSES),
+            )
+        ).all()
+        physical = {"RETURN_REFUND", "EXCHANGE"}
+        if any(kind in physical or after_sales_type in physical for kind, _ in in_flight):
+            raise ShopPilotDomainError(
+                ErrorCode.INVALID_STATE, "An active after-sales request already covers this item."
+            )
+        reserved_cents = sum(amount for _, amount in in_flight)
+        if refund_cents > item.paid_cents - item.refunded_cents - reserved_cents:
             raise ShopPilotDomainError(
                 ErrorCode.INVALID_STATE, "Requested amount exceeds the refundable balance."
             )
+        if shipping_refund_cents > 0:
+            used_shipping = (
+                session.scalar(
+                    select(func.coalesce(func.sum(AfterSales.shipping_refund_cents), 0)).where(
+                        AfterSales.order_id == order_id,
+                        AfterSales.status.in_(_CANCEL_BLOCKING_AFTER_SALES_STATUSES),
+                    )
+                )
+                or 0
+            )
+            if shipping_refund_cents > order.shipping_cents - used_shipping:
+                raise ShopPilotDomainError(
+                    ErrorCode.INVALID_STATE, "Requested shipping refund exceeds order shipping."
+                )
         update_with_optimistic_lock(session, Order, order_id, expected_order_version, {})
         request_id = uuid4().hex
         session.add(
@@ -147,6 +248,10 @@ def create_after_sales_request(
                 item_id=item_id,
                 after_sales_type=after_sales_type,
                 refund_cents=refund_cents,
+                shipping_refund_cents=shipping_refund_cents,
+                reason_code=reason_code,
+                reason=reason,
+                target_sku_id=target_sku_id,
                 status="APPLIED",
                 version=1,
             )
@@ -163,7 +268,10 @@ def create_after_sales_request(
             "expected_order_version": expected_order_version,
             "after_sales_type": after_sales_type,
             "refund_cents": refund_cents,
+            "shipping_refund_cents": shipping_refund_cents,
+            "reason_code": reason_code,
             "reason": reason,
+            "target_sku_id": target_sku_id,
         },
         action=action,
     )
