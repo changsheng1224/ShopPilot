@@ -495,6 +495,67 @@ def test_replay_does_not_publish_unrelated_pending_changes(commerce: Session) ->
     commerce.rollback()
 
 
+def test_different_items_compete_for_one_order_balance(commerce: Session) -> None:
+    commerce.execute(
+        update(OrderItem).where(OrderItem.item_id == "item-shipped").values(paid_cents=250)
+    )
+    commerce.add(
+        OrderItem(
+            order_id="shipped",
+            item_id="second",
+            sku_id="s",
+            qty=2,
+            unit_price_cents=250,
+            paid_cents=250,
+        )
+    )
+    commerce.commit()
+    start = Barrier(2)
+    engine = commerce.get_bind()
+
+    def reserve(item_id: str) -> tuple[str, ErrorCode | None]:
+        with SessionLocal(bind=engine) as worker:
+            start.wait(timeout=10)
+            try:
+                apply(worker, item=item_id, key=item_id, amount=251)
+            except ShopPilotDomainError as exc:
+                return item_id, exc.error_code
+            return item_id, None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = dict(pool.map(reserve, ("item-shipped", "second")))
+    assert list(results.values()).count(None) == 1
+    (loser,) = (key for key, error in results.items() if error == ErrorCode.VERSION_CONFLICT)
+    with pytest.raises(ShopPilotDomainError) as over:
+        apply(commerce, item=loser, key=loser, amount=250, version=2)
+    assert over.value.error_code == ErrorCode.INVALID_STATE
+    remaining = apply(commerce, item=loser, key=loser, amount=249, version=2)
+    approved = advance(commerce, remaining, "APPROVED")
+    # Simulate an excessive stored approval on a different line: each line still fits.
+    commerce.execute(
+        update(AfterSales)
+        .where(AfterSales.after_sales_id == approved.entity_id)
+        .values(refund_cents=250)
+    )
+    commerce.commit()
+    with pytest.raises(ShopPilotDomainError) as settlement:
+        advance(commerce, approved, "REFUNDED")
+    assert settlement.value.error_code == ErrorCode.INVALID_STATE
+    saved = commerce.get(AfterSales, approved.entity_id)
+    assert saved and (saved.status, saved.refund_id) == ("APPROVED", None)
+    assert commerce.scalar(select(func.sum(OrderItem.refunded_cents))) == 0
+    commerce.execute(
+        update(AfterSales)
+        .where(AfterSales.after_sales_id == approved.entity_id)
+        .values(refund_cents=249)
+    )
+    commerce.commit()
+    receipt = advance(commerce, approved, "REFUNDED")
+    replay = advance(commerce, approved, "REFUNDED")
+    assert replay.replayed and replay.entity_id == receipt.entity_id
+    assert commerce.scalar(select(func.sum(OrderItem.refunded_cents))) == 249
+
+
 def test_rejected_and_closed_cases_cannot_issue_refunds(commerce: Session) -> None:
     rejected = advance(commerce, apply(commerce), "REJECTED")
     closed = advance(commerce, rejected, "CLOSED")

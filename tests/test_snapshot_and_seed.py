@@ -187,6 +187,7 @@ def test_reject_prod_before_reading_source(
         ("order_items", "paid_cents", True),
         ("coupons", "pay_rate_bps", 9000),
         ("order_items", "refunded_cents", 99999),
+        ("orders", "shipping_cents", 1),
         ("orders", "paid_at", "2026-01-02T10:00:00Z"),
     ],
 )
@@ -206,6 +207,28 @@ def test_invalid_seed_is_rejected_before_replacing_data(
     with pytest.raises(ValidationError):
         reset_and_load_seed(db_session, data, settings)
     assert export_db_snapshot(db_session) == before
+
+
+def test_seed_accepts_above_allocation_but_enforces_shared_refund_budget() -> None:
+    data = yaml.safe_load(DEMO.read_text(encoding="utf-8"))
+    headset, pouch = data["order_items"][:2]
+    headset["refunded_cents"] = 10000
+    pouch["refunded_cents"] = 2400
+    data["after_sales"].append(
+        {
+            "after_sales_id": "pending",
+            "order_id": "awaiting-dispatch",
+            "item_id": "paid-pouches",
+            "after_sales_type": "REFUND_ONLY",
+            "status": "APPROVED",
+            "refund_cents": 100,
+        }
+    )
+    seed = BusinessSeedFile.model_validate(data)
+    assert seed.order_items[0].refunded_cents == 10000
+    data["after_sales"][-1]["refund_cents"] += 1
+    with pytest.raises(ValidationError, match="order balance"):
+        BusinessSeedFile.model_validate(data)
 
 
 def test_database_failure_rolls_back_entire_reset(db_session: Session, settings: Settings) -> None:

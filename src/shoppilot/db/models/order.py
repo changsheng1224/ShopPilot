@@ -44,7 +44,9 @@ class OrderItem(Timestamps, Base):
         integer_minimum("unit_price_cents"),
         integer_minimum("paid_cents"),
         integer_minimum("refunded_cents"),
-        CheckConstraint("refunded_cents <= paid_cents", name="ck_order_item_refund_cap"),
+        CheckConstraint(
+            "refunded_cents <= unit_price_cents * qty", name="ck_order_item_refund_cap"
+        ),
         UniqueConstraint("order_id", "item_id", name="uq_item_in_order"),
     )
 

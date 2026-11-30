@@ -1,5 +1,6 @@
 """Validated, self-contained commerce scenarios and their deterministic database rows."""
 
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Self
 
@@ -7,6 +8,7 @@ from pydantic import AfterValidator, BeforeValidator, Field, StrictBool, StrictI
 
 from shoppilot.contracts.common import Cents, Identifier, ReadModel
 from shoppilot.contracts.dto import (
+    ACTIVE_AFTER_SALES_STATUSES,
     AfterSalesDTO,
     AppliedPromotionDTO,
     Count,
@@ -127,8 +129,8 @@ class OrderItemSeed(OrderItemDTO):
 
     @model_validator(mode="after")
     def check_refund_cap(self) -> Self:
-        if self.refunded_cents > self.paid_cents:
-            raise ValueError("refunded_cents cannot exceed paid_cents.")
+        if self.refunded_cents > self.unit_price_cents * self.qty:
+            raise ValueError("refunded_cents cannot exceed the line gross price.")
         return self
 
 
@@ -180,4 +182,29 @@ class BusinessSeedFile(ReadModel):
                         continue
                     if key not in targets:
                         raise ValueError(f"{table.name} refers to missing {parent} key {key!r}.")
+        self._check_order_balances()
         return self
+
+    def _check_order_balances(self) -> None:
+        reserved: Counter[str] = Counter()
+        freight: Counter[str] = Counter()
+        paid: Counter[str] = Counter()
+        used: Counter[str] = Counter()
+        for case in self.after_sales:
+            active = case.status in ACTIVE_AFTER_SALES_STATUSES
+            if active:
+                reserved[case.item_id] += case.refund_cents
+            if active or case.status == "REFUNDED" or case.refund_id is not None:
+                freight[case.order_id] += case.shipping_refund_cents
+        for item in self.order_items:
+            line_used = item.refunded_cents + reserved[item.item_id]
+            if line_used > item.unit_price_cents * item.qty:
+                raise ValueError(f"Refunds exceed gross price on {item.item_id}.")
+            used[item.order_id] += line_used
+            paid[item.order_id] += item.paid_cents
+        for order in self.orders:
+            goods = order.paid_cents - order.shipping_cents
+            if goods != paid[order.order_id]:
+                raise ValueError(f"Goods and shipping do not match total paid on {order.order_id}.")
+            if used[order.order_id] > goods or freight[order.order_id] > order.shipping_cents:
+                raise ValueError(f"Refunds exceed order balance on {order.order_id}.")

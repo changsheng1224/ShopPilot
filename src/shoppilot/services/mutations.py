@@ -176,6 +176,42 @@ def _validate_after_sales_inputs(
             )
 
 
+def _check_refund_budget(
+    session: Session,
+    order: Order,
+    item: OrderItem,
+    goods: int,
+    shipping: int,
+    *,
+    settling_id: str | None = None,
+) -> None:
+    # The caller holds the order write lock while checking and changing these balances.
+    cases = select(AfterSales).where(AfterSales.order_id == order.order_id, _active_or_refunded())
+    if settling_id is not None:
+        cases = cases.where(AfterSales.after_sales_id != settling_id)
+    reserved = line_reserved = used_shipping = 0
+    for case in session.scalars(cases.execution_options(populate_existing=True)):
+        used_shipping += case.shipping_refund_cents
+        if case.status in ACTIVE_AFTER_SALES_STATUSES:
+            reserved += case.refund_cents
+            if case.item_id == item.item_id:
+                line_reserved += case.refund_cents
+    settled = (
+        session.scalar(
+            select(func.sum(OrderItem.refunded_cents)).where(OrderItem.order_id == order.order_id)
+        )
+        or 0
+    )
+    if goods + line_reserved + item.refunded_cents > item.unit_price_cents * item.qty:
+        raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "Refund exceeds item gross price.")
+    if goods + reserved + settled > order.paid_cents - order.shipping_cents:
+        raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "Refund exceeds order goods balance.")
+    if shipping + used_shipping > order.shipping_cents:
+        raise ShopPilotDomainError(
+            ErrorCode.INVALID_STATE, "Refund exceeds order shipping balance."
+        )
+
+
 def create_after_sales_request(
     session: Session,
     *,
@@ -204,6 +240,7 @@ def create_after_sales_request(
             raise ShopPilotDomainError(
                 ErrorCode.INVALID_STATE, "Unshipped orders cannot accept return or exchange."
             )
+        update_with_optimistic_lock(session, Order, order_id, expected_order_version, {})
         item = session.scalar(
             select(OrderItem)
             .where(OrderItem.item_id == item_id, OrderItem.order_id == order_id)
@@ -214,38 +251,19 @@ def create_after_sales_request(
         if target_sku_id is not None:
             if session.scalar(select(Sku.sku_id).where(Sku.sku_id == target_sku_id)) is None:
                 raise ShopPilotDomainError(ErrorCode.NOT_FOUND, "Target SKU not found.")
-        in_flight = session.execute(
-            select(AfterSales.after_sales_type, AfterSales.refund_cents).where(
+        in_flight = session.scalars(
+            select(AfterSales.after_sales_type).where(
                 AfterSales.order_id == order_id,
                 AfterSales.item_id == item_id,
                 AfterSales.status.in_(ACTIVE_AFTER_SALES_STATUSES),
             )
         ).all()
         physical = {"RETURN_REFUND", "EXCHANGE"}
-        if any(kind in physical or after_sales_type in physical for kind, _ in in_flight):
+        if any(kind in physical or after_sales_type in physical for kind in in_flight):
             raise ShopPilotDomainError(
                 ErrorCode.INVALID_STATE, "An active after-sales request already covers this item."
             )
-        reserved_cents = sum(amount for _, amount in in_flight)
-        if refund_cents > item.paid_cents - item.refunded_cents - reserved_cents:
-            raise ShopPilotDomainError(
-                ErrorCode.INVALID_STATE, "Requested amount exceeds the refundable balance."
-            )
-        if shipping_refund_cents > 0:
-            used_shipping = (
-                session.scalar(
-                    select(func.coalesce(func.sum(AfterSales.shipping_refund_cents), 0)).where(
-                        AfterSales.order_id == order_id,
-                        _active_or_refunded(),
-                    )
-                )
-                or 0
-            )
-            if shipping_refund_cents > order.shipping_cents - used_shipping:
-                raise ShopPilotDomainError(
-                    ErrorCode.INVALID_STATE, "Requested shipping refund exceeds order shipping."
-                )
-        update_with_optimistic_lock(session, Order, order_id, expected_order_version, {})
+        _check_refund_budget(session, order, item, refund_cents, shipping_refund_cents)
         request_id = uuid4().hex
         session.add(
             AfterSales(
@@ -284,21 +302,26 @@ def create_after_sales_request(
 
 
 def _settle_refund(session: Session, request: AfterSales) -> None:
-    # Concurrent settlements may refer to different cases on the same paid line.
-    settled = session.scalar(
-        update(OrderItem)
-        .where(
-            OrderItem.item_id == request.item_id,
-            OrderItem.order_id == request.order_id,
-            OrderItem.refunded_cents <= OrderItem.paid_cents - request.refund_cents,
-        )
-        .values(refunded_cents=OrderItem.refunded_cents + request.refund_cents)
-        .returning(OrderItem.item_id)
+    order = session.scalars(
+        select(Order)
+        .where(Order.order_id == request.order_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).one()
+    item = session.scalars(
+        select(OrderItem)
+        .where(OrderItem.item_id == request.item_id)
+        .execution_options(populate_existing=True)
+    ).one()
+    _check_refund_budget(
+        session,
+        order,
+        item,
+        request.refund_cents,
+        request.shipping_refund_cents,
+        settling_id=request.after_sales_id,
     )
-    if settled is None:
-        raise ShopPilotDomainError(
-            ErrorCode.INVALID_STATE, "Refund exceeds the remaining item balance."
-        )
+    item.refunded_cents += request.refund_cents
 
 
 def advance_after_sales_status(
@@ -329,12 +352,11 @@ def advance_after_sales_status(
                 ErrorCode.VALIDATION_ERROR, "Set return tracking when sending the item."
             )
         if target_status == "REFUNDED":
+            _settle_refund(session, request)
             values["refund_id"] = uuid4().hex
         version = update_with_optimistic_lock(
             session, AfterSales, after_sales_id, expected_version, values
         )
-        if target_status == "REFUNDED":
-            _settle_refund(session, request)
         return _receipt(idempotency_key, "after_sales", after_sales_id, version)
 
     return execute_idempotent(

@@ -35,13 +35,14 @@ class RefundBreakdownLine(ReadModel):
         "already_refunded",
         "in_flight_reserved",
         "shipping_refund",
+        "balance_limit",
     ]
     label: str
     item_id: Identifier | None = None
-    amount_cents: int
+    amount_cents: Cents
 
 
-class RefundQuote(ReadModel):
+class RefundQuotePayload(ReadModel):
     order_id: Identifier
     order_version: int = Field(ge=1)
     item_ids: tuple[Identifier, ...]
@@ -53,4 +54,7 @@ class RefundQuote(ReadModel):
     breakdown: tuple[RefundBreakdownLine, ...]
     quoted_at: datetime
     expires_at: datetime
+
+
+class RefundQuote(RefundQuotePayload):
     quote_hash: Identifier
