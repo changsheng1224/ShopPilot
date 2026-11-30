@@ -1,0 +1,104 @@
+"""Load a reproducible commerce scenario into a migrated database."""
+
+import argparse
+import json
+from collections.abc import Mapping
+from datetime import datetime
+from importlib.metadata import distribution
+from pathlib import Path
+
+import yaml
+from sqlalchemy.orm import Session
+
+from shoppilot.config import Settings, require_resettable_env
+from shoppilot.contracts.common import ReadModel
+from shoppilot.db.migrations import upgrade_head
+from shoppilot.db.models import Base
+from shoppilot.db.seed_schema import BusinessSeedFile
+from shoppilot.db.session import SessionLocal, create_db_engine
+from shoppilot.db.snapshot import compute_db_state_hash, export_db_snapshot
+
+type SeedSource = str | Path | Mapping[str, object] | BusinessSeedFile
+
+
+class SeedLoadResult(ReadModel):
+    row_counts: dict[str, int]
+    anchor_time: datetime
+    db_state_hash: str
+
+
+def _load_seed(source: SeedSource) -> BusinessSeedFile:
+    if isinstance(source, (Path, str)):
+        path = Path(source)
+        with path.open(encoding="utf-8-sig") as stream:
+            if path.suffix.lower() == ".json":
+                return BusinessSeedFile.model_validate(json.load(stream))
+            if path.suffix.lower() in {".yaml", ".yml"}:
+                return BusinessSeedFile.model_validate(yaml.safe_load(stream))
+        raise ValueError(f"Unsupported seed file type: {path.suffix}")
+    if isinstance(source, BusinessSeedFile):
+        return BusinessSeedFile.model_validate(source.model_dump())
+    return BusinessSeedFile.model_validate(source)
+
+
+def reset_and_load_seed(
+    session: Session,
+    seed_path_or_data: SeedSource,
+    settings: Settings,
+) -> SeedLoadResult:
+    require_resettable_env(settings)
+    seed = _load_seed(seed_path_or_data)
+    rows = seed.database_rows()
+    rows["idempotency_records"] = []
+    tables = [table for table in Base.metadata.sorted_tables if table.name in rows]
+    try:
+        # Flush before replacing rows so commit cannot reintroduce old pending ORM objects.
+        session.flush()
+        connection = session.connection()
+        for table in reversed(tables):
+            connection.execute(table.delete())
+        for table in tables:
+            records = rows[table.name]
+            if records:
+                connection.execute(table.insert(), records)
+        result = SeedLoadResult(
+            row_counts={table.name: len(rows[table.name]) for table in tables},
+            anchor_time=seed.anchor_time,
+            db_state_hash=compute_db_state_hash(export_db_snapshot(session)),
+        )
+        session.commit()
+    except BaseException:
+        session.rollback()
+        raise
+    session.expire_all()
+    return result
+
+
+def demo_seed_path() -> Path:
+    relative = Path("seeds/demo_base.yaml")
+    checkout = Path(__file__).resolve().parents[3] / relative
+    if checkout.is_file():
+        return checkout
+    return Path(str(distribution("shoppilot").locate_file(relative)))
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Reset the local ShopPilot scenario database.")
+    parser.add_argument(
+        "seed", type=Path, nargs="?", help="YAML or JSON seed (default: demo_base.yaml)"
+    )
+    args = parser.parse_args()
+    settings = Settings()
+    require_resettable_env(settings)
+    seed = _load_seed(args.seed or demo_seed_path())
+    upgrade_head(settings.db_url)
+    engine = create_db_engine(settings.db_url, echo=settings.echo_sql)
+    try:
+        with SessionLocal(bind=engine) as session:
+            print(reset_and_load_seed(session, seed, settings).model_dump_json())
+    finally:
+        engine.dispose()
+
+
+if __name__ == "__main__":
+    main()

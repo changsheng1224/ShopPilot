@@ -1,0 +1,115 @@
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from shoppilot.contracts.dto import (
+    AfterSalesDTO,
+    DisputeTicketDTO,
+    OrderDetailDTO,
+    OrderItemDTO,
+    OrderStatus,
+    OrderSummaryDTO,
+    ShipmentDTO,
+)
+from shoppilot.db.models import AfterSales, DisputeTicket, Order, OrderItem, Shipment, User
+from shoppilot.services._query_support import check_nonnegative, exists_by_id, read_views
+
+
+def list_user_orders(
+    session: Session,
+    user_id: str,
+    *,
+    status: OrderStatus | None = None,
+    limit: int = 20,
+) -> tuple[OrderSummaryDTO, ...] | None:
+    check_nonnegative(limit, "limit")
+    if not exists_by_id(session, User.user_id, user_id):
+        return None
+    orders = select(Order.__table__).where(Order.user_id == user_id)
+    if status is not None:
+        orders = orders.where(Order.status == status)
+    return read_views(
+        session,
+        orders.order_by(Order.created_at.desc(), Order.order_id).limit(limit),
+        OrderSummaryDTO,
+    )
+
+
+def _shipments(session: Session, order_id: str) -> tuple[ShipmentDTO, ...]:
+    query = (
+        select(Shipment.__table__)
+        .where(Shipment.order_id == order_id)
+        .order_by(Shipment.tracking_no)
+    )
+    return read_views(session, query, ShipmentDTO)
+
+
+def _after_sales(session: Session, order_id: str) -> tuple[AfterSalesDTO, ...]:
+    query = (
+        select(AfterSales.__table__)
+        .where(AfterSales.order_id == order_id)
+        .order_by(AfterSales.after_sales_id)
+    )
+    return read_views(session, query, AfterSalesDTO)
+
+
+def get_order_detail(session: Session, order_id: str) -> OrderDetailDTO | None:
+    header = (
+        session.connection()
+        .execute(
+            select(
+                Order.order_id,
+                Order.user_id,
+                Order.shop_id,
+                Order.status,
+                Order.paid_cents,
+                Order.shipping_cents,
+                Order.shipping_address,
+                Order.has_freight_insurance,
+                Order.version,
+                Order.created_at,
+                Order.paid_at,
+                Order.shipped_at,
+                Order.delivered_at,
+            ).where(Order.order_id == order_id)
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if header is None:
+        return None
+    items = (
+        select(OrderItem.__table__)
+        .where(OrderItem.order_id == order_id)
+        .order_by(OrderItem.item_id)
+    )
+    return OrderDetailDTO.model_validate(
+        {
+            **header,
+            "items": read_views(session, items, OrderItemDTO),
+            "shipments": _shipments(session, order_id),
+            "after_sales": _after_sales(session, order_id),
+        }
+    )
+
+
+def get_shipment_tracking(session: Session, order_id: str) -> tuple[ShipmentDTO, ...] | None:
+    if not exists_by_id(session, Order.order_id, order_id):
+        return None
+    return _shipments(session, order_id)
+
+
+def list_order_after_sales(session: Session, order_id: str) -> tuple[AfterSalesDTO, ...] | None:
+    if not exists_by_id(session, Order.order_id, order_id):
+        return None
+    return _after_sales(session, order_id)
+
+
+def list_user_disputes(session: Session, user_id: str) -> tuple[DisputeTicketDTO, ...] | None:
+    if not exists_by_id(session, User.user_id, user_id):
+        return None
+    tickets = (
+        select(DisputeTicket.__table__)
+        .where(DisputeTicket.user_id == user_id)
+        .order_by(DisputeTicket.ticket_id)
+    )
+    return read_views(session, tickets, DisputeTicketDTO)

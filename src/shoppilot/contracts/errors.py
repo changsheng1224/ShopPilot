@@ -1,0 +1,22 @@
+"""Errors shared by business services and their callers."""
+
+from enum import StrEnum
+
+
+class ErrorCode(StrEnum):
+    NOT_FOUND = "NOT_FOUND"
+    INVALID_STATE = "INVALID_STATE"
+    IDEMPOTENCY_CONFLICT = "IDEMPOTENCY_CONFLICT"
+    VERSION_CONFLICT = "VERSION_CONFLICT"
+    INSUFFICIENT_STOCK = "INSUFFICIENT_STOCK"
+    FORBIDDEN_ENV = "FORBIDDEN_ENV"
+    VALIDATION_ERROR = "VALIDATION_ERROR"
+    INTERNAL_ERROR = "INTERNAL_ERROR"
+
+
+class ShopPilotDomainError(Exception):
+    def __init__(self, error_code: ErrorCode, message: str, detail: str | None = None) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.message = message
+        self.detail = detail
