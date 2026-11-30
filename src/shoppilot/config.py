@@ -1,18 +1,55 @@
-from typing import Literal
+from pathlib import Path
+from typing import Annotated, Literal, Self
+from urllib.request import url2pathname
 
+from pydantic import AnyHttpUrl, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
+from sqlalchemy.util import asbool
 
+from shoppilot.contracts.common import Identifier
 from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_prefix="SHOPPILOT_", env_file=".env", env_file_encoding="utf-8", frozen=True
+        env_prefix="SHOPPILOT_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        frozen=True,
+        strict=True,
+        hide_input_in_errors=True,
     )
 
     env: Literal["local", "test", "eval", "prod"] = "local"
     db_url: str = "sqlite:///shoppilot.db"
-    echo_sql: bool = False
+    echo_sql: bool = Field(default=False, strict=False)
+
+    llm_provider: Literal["openai_compatible", "fake"] = "fake"
+    llm_base_url: AnyHttpUrl | None = None
+    llm_model: Identifier | None = None
+    llm_api_key: SecretStr | None = Field(default=None, exclude=True, repr=False)
+    llm_timeout_seconds: Annotated[float, Field(gt=0, allow_inf_nan=False)] = 30.0
+    llm_max_retries: Annotated[int, Field(ge=0)] = 2
+    max_tool_steps_per_turn: Annotated[int, Field(gt=0)] = 6
+    fsm_recursion_limit: Annotated[int, Field(gt=0)] = 25
+    checkpoint_db_path: Path = Field(default=Path("shoppilot_checkpoints.db"), strict=False)
+
+    @model_validator(mode="after")
+    def separate_checkpoint_database(self) -> Self:
+        if not self.db_url.startswith("sqlite"):
+            return self
+        url = make_url(self.db_url)
+        filename = url.database
+        if not filename or filename == ":memory:":
+            return self
+        if filename.startswith("file:") and asbool(url.query.get("uri")):
+            if url.query.get("mode") == "memory" or filename == "file::memory:":
+                return self
+            filename = url2pathname(filename.removeprefix("file:"))
+        if Path(filename).resolve() == self.checkpoint_db_path.resolve():
+            raise ValueError("Checkpoint storage must be separate from the commerce database.")
+        return self
 
 
 def require_resettable_env(settings: Settings) -> None:

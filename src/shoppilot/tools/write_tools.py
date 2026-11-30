@@ -115,10 +115,8 @@ def _check_after_sales(ctx: ToolContext, args: AfterSalesArgs) -> None:
         )
         return
     quote = args.quote
-    if quote is None or args.target_sku_id is not None or args.refund_cents == 0:
-        raise ShopPilotDomainError(
-            ErrorCode.VALIDATION_ERROR, "现金退款需要单件报价和正数商品退款额。"
-        )
+    if quote is None or args.target_sku_id is not None:
+        raise ShopPilotDomainError(ErrorCode.VALIDATION_ERROR, "退款需要单件报价。")
     if (
         quote.order_id != args.order_id
         or quote.item_ids != (args.item_id,)
@@ -146,12 +144,9 @@ def _check_after_sales(ctx: ToolContext, args: AfterSalesArgs) -> None:
     )
     _allow(decision)
     if args.shipping_refund_cents and args.after_sales_type == "REFUND_ONLY":
-        if (
-            decision.facts["order_status"] != "PAID"
-            or args.refund_cents != quote.max_refundable_cents
-        ):
+        if args.refund_cents != quote.max_refundable_cents:
             raise ShopPilotDomainError(
-                ErrorCode.INVALID_STATE, "仅退款须未发货且退足剩余商品款才能退原运费。"
+                ErrorCode.INVALID_STATE, "仅退款须退足整行报价才能退原运费。"
             )
 
 
@@ -160,6 +155,7 @@ def _after_sales(ctx: ToolContext, args: AfterSalesArgs) -> Output:
         ctx.session,
         **args.model_dump(exclude={"quote"}),
         recheck=lambda: _check_after_sales(ctx, args),
+        policy=ctx.policy,
         quote_confirmation=args.quote.model_dump(mode="json") if args.quote else None,
     )
     return result.model_dump(mode="json"), None

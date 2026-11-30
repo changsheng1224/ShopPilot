@@ -17,6 +17,11 @@ RESET = "/api/debug/reset-seed"
 SEED = {"seed_file": "demo_base.yaml"}
 
 
+@pytest.fixture(autouse=True)
+def isolate_checkpoints(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("SHOPPILOT_CHECKPOINT_DB_PATH", str(tmp_path / "checkpoints.db"))
+
+
 @pytest.fixture
 def client(tmp_db_url: str) -> Iterator[TestClient]:
     upgrade_head(tmp_db_url)
@@ -30,7 +35,7 @@ def test_seed_query_and_snapshot_through_http(client: TestClient) -> None:
     assert health.json() == {
         "status": "ok",
         "db_connected": True,
-        "schema_version": "0003_refund_limits",
+        "schema_version": "0004_full_line_refunds",
     }
     reset = client.post(RESET, json=SEED)
     assert reset.status_code == 200
@@ -149,7 +154,12 @@ def test_unmigrated_health_and_sanitized_sql_error(tmp_db_url: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("code", "status"), [(ErrorCode.VERSION_CONFLICT, 409), (ErrorCode.VALIDATION_ERROR, 400)]
+    ("code", "status"),
+    [
+        (ErrorCode.VERSION_CONFLICT, 409),
+        (ErrorCode.VALIDATION_ERROR, 400),
+        (ErrorCode.TOOL_NOT_ALLOWED_IN_STATE, 403),
+    ],
 )
 def test_domain_errors_use_shared_http_envelope(
     tmp_db_url: str, code: ErrorCode, status: int
@@ -170,21 +180,44 @@ def test_domain_errors_use_shared_http_envelope(
     }
 
 
+def test_unavailable_model_returns_sanitized_service_error(tmp_db_url: str) -> None:
+    app = create_app(Settings(env="test", db_url=tmp_db_url))
+
+    def unavailable() -> None:
+        raise ShopPilotDomainError(ErrorCode.LLM_UNAVAILABLE, "private upstream diagnostics")
+
+    app.dependency_overrides[get_db_session] = unavailable
+    with TestClient(app) as web:
+        response = web.get("/api/debug/products")
+    assert response.status_code == 503 and response.json()["error_code"] == "LLM_UNAVAILABLE"
+    assert "private upstream diagnostics" not in response.text
+
+
 def test_openapi_documents_routes_and_actual_error_models(client: TestClient) -> None:
     doc = client.get("/openapi.json").json()
     paths = doc["paths"]
-    assert {path for path, spec in paths.items() if "post" in spec} == {RESET}
+    assert {path for path, spec in paths.items() if "post" in spec} == {RESET, "/api/chat"}
     assert paths["/health"]["get"]["responses"]["503"]["content"]["application/json"]["schema"][
         "$ref"
     ].endswith("/HealthStatus")
     for path, method, code in [
         (RESET, "post", "403"),
         (RESET, "post", "422"),
+        ("/api/chat", "post", "404"),
+        ("/api/chat", "post", "422"),
+        ("/api/chat", "post", "503"),
         ("/api/debug/orders/{order_id}", "get", "404"),
         ("/api/debug/products", "get", "500"),
     ]:
         schema = paths[path][method]["responses"][code]["content"]["application/json"]["schema"]
         assert schema["$ref"].endswith("/ApiErrorResponse")
+    operation = paths["/api/chat"]["post"]
+    assert operation["requestBody"]["content"]["application/json"]["schema"]["$ref"].endswith(
+        "/ChatRequest"
+    )
+    assert operation["responses"]["200"]["content"]["application/json"]["schema"]["$ref"].endswith(
+        "/ChatResponse"
+    )
     product_schema = paths["/api/debug/products"]["get"]["responses"]["200"]["content"][
         "application/json"
     ]["schema"]

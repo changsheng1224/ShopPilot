@@ -392,18 +392,20 @@ def test_shipping_cannot_replace_positive_item_refund(
 
 
 def test_closed_case_releases_only_unsettled_shipping(commerce: Session) -> None:
-    commerce.execute(update(Order).where(Order.order_id == "shipped").values(shipping_cents=50))
+    commerce.execute(
+        update(Order).where(Order.order_id == "paid").values(shipping_cents=50, paid_cents=550)
+    )
     commerce.commit()
 
     def request(key: str, version: int) -> MutationResult:
         return create_after_sales_request(
             commerce,
             idempotency_key=key,
-            order_id="shipped",
-            item_id="item-shipped",
+            order_id="paid",
+            item_id="item-paid",
             expected_order_version=version,
             after_sales_type="REFUND_ONLY",
-            refund_cents=1,
+            refund_cents=500,
             shipping_refund_cents=50,
             reason="damage",
         )
@@ -414,7 +416,7 @@ def test_closed_case_releases_only_unsettled_shipping(commerce: Session) -> None
     with pytest.raises(ShopPilotDomainError) as duplicate:
         request("repeat-shipping", 3)
     assert duplicate.value.error_code is ErrorCode.INVALID_STATE
-    assert commerce.scalar(select(Order.version).where(Order.order_id == "shipped")) == 3
+    assert commerce.scalar(select(Order.version).where(Order.order_id == "paid")) == 3
 
 
 def test_after_sales_type_amount_rules_and_recovery_transitions(commerce: Session) -> None:

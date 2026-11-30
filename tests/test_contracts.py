@@ -8,9 +8,172 @@ from pydantic import ValidationError
 from shoppilot.contracts.common import ApiErrorResponse, MutationResult
 from shoppilot.contracts.dto import CouponDTO, ProductDTO, SkuDTO
 from shoppilot.contracts.errors import ErrorCode
+from shoppilot.contracts.fsm import (
+    ChatRequest,
+    ChatResponse,
+    ConfirmationDecision,
+    ConfirmationSnapshot,
+)
 from shoppilot.contracts.policy import EligibilityResult, RefundBreakdownLine, RefundQuote
 from shoppilot.contracts.pricing import CheckoutDraft, PriceQuote
 from shoppilot.contracts.tools import ToolResult
+
+
+def test_confirmation_survives_checkpoint_round_trip() -> None:
+    card = ConfirmationSnapshot.model_validate(
+        {
+            "intent": "REFUND_ONLY",
+            "order_id": "o-1",
+            "order_version": 4,
+            "item_id": "i-1",
+            "reason_code": "DAMAGED",
+            "reason": "破损",
+            "quote_hash": "quote-digest",
+            "refund_cents": 0,
+            "shipping_refund_cents": 600,
+        }
+    )
+    confirmed = ConfirmationSnapshot.model_validate({**card.model_dump(), "confirm_turn_id": 2})
+    restored = ConfirmationSnapshot.model_validate_json(confirmed.model_dump_json())
+    assert card.confirm_turn_id is None
+    assert (
+        restored.confirm_turn_id,
+        restored.order_version,
+        restored.refund_cents,
+        restored.shipping_refund_cents,
+        restored.quote_hash,
+    ) == (2, 4, 0, 600, "quote-digest")
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("refund_cents", True),
+        ("shipping_refund_cents", 1.5),
+        ("refund_cents", -1),
+        ("order_version", 0),
+        ("confirm_turn_id", "2"),
+        ("target_sku_id", "other"),
+        ("quote_hash", None),
+        ("model_instruction", "replace amount"),
+    ],
+)
+def test_invalid_confirmation_card_cannot_be_persisted(field: str, value: object) -> None:
+    card = {
+        "intent": "RETURN_REFUND",
+        "order_id": "o",
+        "order_version": 1,
+        "item_id": "i",
+        "reason": "损坏",
+        "reason_code": "DAMAGED",
+        "quote_hash": "digest",
+        "refund_cents": 99,
+    }
+    with pytest.raises(ValidationError):
+        ConfirmationSnapshot.model_validate({**card, field: value})
+
+
+def test_confirmation_cannot_authorize_a_modified_amount() -> None:
+    change = {"refund_cents": 0}
+    revised = ConfirmationDecision.model_validate({"action": "modify", "changes": change})
+    assert revised.changes and revised.changes.refund_cents == 0
+    with pytest.raises(ValidationError):
+        ConfirmationDecision.model_validate({"action": "confirm", "changes": change})
+    with pytest.raises(ValidationError):
+        ConfirmationDecision.model_validate({"action": "modify", "changes": {}})
+
+
+def test_chat_io_rejects_client_control_and_unknown_state() -> None:
+    with pytest.raises(ValidationError):
+        ChatRequest.model_validate(
+            {
+                "user_id": "buyer",
+                "session_id": "chat",
+                "message": "确认",
+                "user_confirmed": True,
+            }
+        )
+    with pytest.raises(ValidationError) as invalid:
+        ChatResponse.model_validate(
+            {
+                "session_id": "chat",
+                "reply": "确认",
+                "fsm_state": "APPROVED",
+                "allowed_tools": [],
+            }
+        )
+    assert ("fsm_state",) in {error["loc"] for error in invalid.value.errors()}
+
+
+def test_turn_trace_distinguishes_no_call_from_a_blocked_call() -> None:
+    response = ChatResponse.model_validate(
+        {
+            "session_id": "s",
+            "fsm_state": "IDENTIFY_ORDER",
+            "reply": "请选择订单。",
+            "allowed_tools": ["list_user_orders"],
+            "trace": {
+                "turn_index": 1,
+                "start_state": "INIT",
+                "end_state": "IDENTIFY_ORDER",
+                "nodes": [
+                    {"fsm_state": "INIT", "allowed_tools": []},
+                    {
+                        "fsm_state": "IDENTIFY_ORDER",
+                        "allowed_tools": ["list_user_orders"],
+                        "calls": [
+                            {
+                                "args": {"order_id": "o"},
+                                "result": {
+                                    "ok": False,
+                                    "tool_name": "cancel_order",
+                                    "risk_level": "write",
+                                    "error_code": "TOOL_NOT_ALLOWED_IN_STATE",
+                                },
+                            }
+                        ],
+                    },
+                ],
+            },
+        }
+    )
+    restored = ChatResponse.model_validate_json(response.model_dump_json())
+    assert restored.trace is not None
+    initial, lookup = restored.trace.nodes
+    assert initial.allowed_tools == () and initial.calls == ()
+    (blocked,) = lookup.calls
+    assert blocked.result.tool_name not in lookup.allowed_tools
+    assert (blocked.result.ok, blocked.result.error_code) == (
+        False,
+        ErrorCode.TOOL_NOT_ALLOWED_IN_STATE,
+    )
+
+
+@pytest.mark.parametrize(
+    "intent,fields,invalid",
+    [
+        (
+            "EXCHANGE",
+            {
+                "item_id": "i",
+                "target_sku_id": "white",
+                "reason_code": "WRONG_ITEM",
+                "reason": "发错规格",
+            },
+            {"refund_cents": 1},
+        ),
+        ("CHANGE_ADDRESS", {"new_address": "演练新址"}, {"item_id": "i"}),
+    ],
+)
+def test_non_cash_snapshot_excludes_unrelated_claims(
+    intent: str, fields: dict[str, object], invalid: dict[str, object]
+) -> None:
+    card = ConfirmationSnapshot.model_validate(
+        {"intent": intent, "order_id": "o", "order_version": 2, **fields}
+    )
+    assert card.quote_hash is None and card.refund_cents == card.shipping_refund_cents == 0
+    with pytest.raises(ValidationError):
+        ConfirmationSnapshot.model_validate({**card.model_dump(), **invalid})
 
 
 def catalog_row(price: object) -> dict[str, object]:

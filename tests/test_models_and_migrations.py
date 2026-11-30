@@ -64,7 +64,7 @@ def test_upgrade_downgrade_and_reapply(tmp_db_url: str, engine: Engine) -> None:
     with engine.connect() as conn:
         assert set(inspect(conn).get_table_names()) == BUSINESS_TABLES | {"alembic_version"}
         context = MigrationContext.configure(conn)
-        assert context.get_current_revision() == "0003_refund_limits"
+        assert context.get_current_revision() == "0004_full_line_refunds"
         assert compare_metadata(context, Base.metadata) == []
     command.downgrade(migration_config(tmp_db_url), "0001_init")
     with engine.connect() as conn:
@@ -76,17 +76,18 @@ def test_upgrade_downgrade_and_reapply(tmp_db_url: str, engine: Engine) -> None:
     upgrade_head(tmp_db_url)
     with engine.connect() as conn:
         assert set(inspect(conn).get_table_names()) == BUSINESS_TABLES | {"alembic_version"}
-        assert MigrationContext.configure(conn).get_current_revision() == "0003_refund_limits"
+        assert MigrationContext.configure(conn).get_current_revision() == "0004_full_line_refunds"
 
 
 def test_refund_limit_migration_preserves_populated_order_history(
     tmp_db_url: str, engine: Engine
 ) -> None:
     config = migration_config(tmp_db_url)
-    command.upgrade(config, "0002_policy_pricing")
+    command.upgrade(config, "head")
     with Session(engine) as session:
         reset_and_load_seed(session, demo_seed_path(), Settings(env="test"))
         before = export_db_snapshot(session)
+    command.downgrade(config, "0002_policy_pricing")
     command.upgrade(config, "head")
     command.downgrade(config, "0002_policy_pricing")
     command.upgrade(config, "head")
@@ -100,13 +101,61 @@ def test_refund_limit_migration_preserves_populated_order_history(
         line.refunded_cents = line.unit_price_cents * line.qty
         session.commit()
         after_refund = export_db_snapshot(session)
+    command.downgrade(config, "0003_refund_limits")
     with pytest.raises(ValueError, match="cannot restore the old cap"):
         command.downgrade(config, "0002_policy_pricing")
     with Session(engine) as session:
-        assert export_db_snapshot(session) == after_refund
         assert MigrationContext.configure(session.connection()).get_current_revision() == (
             "0003_refund_limits"
         )
+    command.upgrade(config, "head")
+    with Session(engine) as session:
+        assert export_db_snapshot(session) == after_refund
+
+
+@pytest.mark.parametrize(
+    ("refund", "discounted", "expected"),
+    [
+        (1500, True, True),
+        (300, False, False),
+        (300, True, None),
+    ],
+)
+def test_legacy_cash_disposition_preserves_money(
+    tmp_db_url: str,
+    engine: Engine,
+    refund: int,
+    discounted: bool,
+    expected: bool | None,
+) -> None:
+    config = migration_config(tmp_db_url)
+    command.upgrade(config, "head")
+    with Session(engine) as session:
+        reset_and_load_seed(session, demo_seed_path(), Settings(env="test"))
+    command.downgrade(config, "0003_refund_limits")
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE after_sales SET refund_cents=:amount"), {"amount": refund})
+        conn.execute(
+            text("UPDATE order_items SET refunded_cents=:amount WHERE item_id='older-pouch'"),
+            {"amount": refund},
+        )
+        if discounted:
+            conn.execute(
+                text(
+                    "UPDATE orders SET applied_promotions=:promos WHERE order_id='older-delivery'"
+                ),
+                {
+                    "promos": (
+                        '[{"promotion_id":"sale","promotion_type":"full_reduction",'
+                        '"discount_cents":500}]'
+                    )
+                },
+            )
+    command.upgrade(config, "head")
+    with Session(engine) as session:
+        case = session.get(AfterSales, "partial-refund")
+        assert case and (case.full_line_refund, case.refund_cents) == (expected, refund)
+        assert case.refund_id == "demo-refund"
 
 
 def test_sqlite_settings_on_independent_connections(engine: Engine) -> None:
@@ -314,9 +363,7 @@ def test_coupon_has_one_valid_discount(
         db_session.flush()
 
 
-@pytest.mark.parametrize(
-    ("coupon_type", "shop_id"), [("shop", None), ("platform", "shop")]
-)
+@pytest.mark.parametrize(("coupon_type", "shop_id"), [("shop", None), ("platform", "shop")])
 def test_coupon_shop_binding_constraints(
     db_session: Session, coupon_type: str, shop_id: str | None
 ) -> None:

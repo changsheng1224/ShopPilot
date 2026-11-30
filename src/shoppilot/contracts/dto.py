@@ -5,7 +5,7 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, Field, PlainSerializer, StrictInt
+from pydantic import AfterValidator, Field, PlainSerializer, StrictBool, StrictInt
 
 from shoppilot.contracts.common import Cents, Identifier, ReadModel
 from shoppilot.contracts.policy import ReasonCode
@@ -122,6 +122,7 @@ class AfterSalesDTO(ReadModel):
     item_id: Identifier
     after_sales_type: AfterSalesType
     refund_cents: Cents
+    full_line_refund: StrictBool | None = None
     shipping_refund_cents: Cents = 0
     reason_code: ReasonCode = "OTHER"
     reason: str = ""
@@ -130,6 +131,16 @@ class AfterSalesDTO(ReadModel):
     version: Count
     return_tracking_no: Identifier | None = None
     refund_id: Identifier | None = None
+
+    @property
+    def settled(self) -> bool:
+        return self.status == "REFUNDED" or self.refund_id is not None
+
+    @property
+    def removes_line(self) -> bool:
+        return self.after_sales_type == "RETURN_REFUND" or (
+            self.after_sales_type == "REFUND_ONLY" and self.full_line_refund is True
+        )
 
 
 class OrderSummaryDTO(ReadModel):

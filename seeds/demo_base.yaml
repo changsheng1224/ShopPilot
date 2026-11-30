@@ -66,6 +66,6 @@ shipments:
     events: [{occurred_at: "2026-01-05T12:00:00Z", description: 已签收}]
 
 after_sales:
-  - {after_sales_id: partial-refund, order_id: older-delivery, item_id: older-pouch, after_sales_type: REFUND_ONLY, refund_cents: 300, status: REFUNDED, version: 3, refund_id: demo-refund}
+  - {after_sales_id: partial-refund, order_id: older-delivery, item_id: older-pouch, after_sales_type: REFUND_ONLY, refund_cents: 300, status: REFUNDED, version: 3, refund_id: demo-refund, full_line_refund: false}
 dispute_tickets:
   - {ticket_id: delayed-inquiry, user_id: member, order_id: delayed-parcel, category: delay, summary: 包裹物流停滞, evidence_refs: [delayed-track], status: open}

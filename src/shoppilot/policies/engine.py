@@ -18,7 +18,16 @@ from shoppilot.contracts.dto import (
 from shoppilot.contracts.policy import EligibilityResult, PolicyDecision, ReasonCode
 from shoppilot.services.queries_catalog import get_sku_detail
 from shoppilot.services.queries_orders import get_order_detail
-from shoppilot.services.refund_amounts import single_item_refundable_cents
+from shoppilot.services.refund_amounts import (
+    address_refund_rule,
+    can_exit_before_freight,
+    exited_lines,
+    order_goods_exposure,
+    pending_exit_changes_quote,
+    remaining_freight,
+    single_item_refundable_cents,
+    unresolved_cash_lines,
+)
 
 type Facts = dict[str, object]
 
@@ -112,14 +121,17 @@ def _exchange_rule(
         product_id=sku.product_id,
         target_product_id=target.product_id,
         available_stock=target.available_stock,
+        required_qty=item.qty,
         target_price_cents=target.price_cents,
         order_unit_price_cents=item.unit_price_cents,
     )
     if target.product_id != sku.product_id:
         return _result("deny", "DIFFERENT_PRODUCT", "换货目标须属于原商品。", facts)
-    if target.available_stock == 0:
-        facts["alternative_sku_ids"] = [s.sku_id for s in target.alternatives]
-        return _result("deny", "TARGET_OUT_OF_STOCK", "目标规格无库存，请选择有货规格。", facts)
+    if target.available_stock < item.qty:
+        facts["alternative_sku_ids"] = [
+            s.sku_id for s in target.alternatives if s.available_stock >= item.qty
+        ]
+        return _result("deny", "TARGET_OUT_OF_STOCK", "目标规格库存不足。", facts)
     if target.price_cents != item.unit_price_cents:
         return _result(
             "require_human", "EXCHANGE_PRICE_DIFFERENCE", "换货存在价差，需人工处理。", facts
@@ -163,6 +175,11 @@ def _assess(
         if case.item_id == item_id and case.status in ACTIVE_AFTER_SALES_STATUSES:
             facts.update(after_sales_id=case.after_sales_id, after_sales_status=case.status)
             return _result("deny", "ITEM_AFTER_SALES_ACTIVE", "该子项已有在途售后单。", facts)
+    if item_id in exited_lines(order):
+        return _result("deny", "ITEM_ALREADY_RETURNED", "该订单行已整行退款。", facts)
+    unknown = unresolved_cash_lines(order)
+    if item_id in unknown or (unknown and kind != "EXCHANGE"):
+        return _result("require_human", "REFUND_HISTORY_REVIEW", "需核实历史退款范围。", facts)
     sku = get_sku_detail(session, item.sku_id)
     if sku is None:
         return _result("deny", "SKU_NOT_FOUND", "订单规格不存在。", facts)
@@ -171,18 +188,47 @@ def _assess(
         return restriction
     if target_id is not None:
         return _exchange_rule(session, item, sku, target_id, facts)
-    amount = requested
-    if amount is None:
-        amount = single_item_refundable_cents(session, order, item_id, policy)
+    return _cash_rule(session, order, item_id, kind, reason, requested, policy, facts)
+
+
+def _cash_rule(
+    session: Session,
+    order: OrderDetailDTO,
+    item_id: str,
+    kind: AfterSalesType,
+    reason: ReasonCode,
+    requested: int | None,
+    policy: PolicyConfig,
+    facts: Facts,
+) -> EligibilityResult:
+    maximum = single_item_refundable_cents(session, order, item_id, policy)
+    amount = maximum if requested is None else requested
+    quality = reason in policy.quality_reason_codes
+    freight = remaining_freight(order, {item_id}, quality)
+    settled = sum(item.refunded_cents for item in order.items)
+    exposure = order_goods_exposure(order)
+    reserved = exposure - settled
+    total = exposure + amount
     facts.update(
         refund_cents=amount,
+        settled_goods_cents=settled,
+        reserved_goods_cents=reserved,
+        cumulative_goods_cents=total,
         amount_source="single_item_quote" if requested is None else "requested",
         auto_refund_max_cents=policy.auto_refund_max_cents,
     )
-    if amount == 0:
+    if amount == 0 and (
+        maximum != 0 or not (freight or can_exit_before_freight(order, item_id, quality))
+    ):
         return _result("deny", "NO_REFUND_AMOUNT", "商品可申请退款金额为零。", facts)
-    if amount > policy.auto_refund_max_cents:
-        return _result("require_human", "REFUND_ABOVE_LIMIT", "商品退款额超过自动审批上限。", facts)
+    if total > policy.auto_refund_max_cents:
+        return _result(
+            "require_human", "REFUND_ABOVE_LIMIT", "订单累计商品退款额超过自动审批上限。", facts
+        )
+    if (kind == "RETURN_REFUND" or amount == maximum) and pending_exit_changes_quote(
+        session, order, item_id, policy, quality, maximum, freight
+    ):
+        return _result("deny", "WAIT_FOR_PENDING_REFUND", "请待关联售后结束后重新报价。", facts)
     return _result("allow", "REFUND_ELIGIBLE", "符合本次退款资格。", facts)
 
 
@@ -233,8 +279,9 @@ def check_exchange_eligibility(
     )
 
 
+@validate_call(config=ConfigDict(arbitrary_types_allowed=True))
 def check_address_change_eligibility(
-    session: Session, *, order_id: str, policy: PolicyConfig | None = None
+    session: Session, *, order_id: Identifier, policy: PolicyConfig | None = None
 ) -> EligibilityResult:
     facts: Facts = {"order_id": order_id}
     order = get_order_detail(session, order_id)
@@ -247,8 +294,8 @@ def check_address_change_eligibility(
     )
     if order.status not in {"CREATED", "PAID"} or order.shipped_at is not None:
         return _result("deny", "ADDRESS_NOT_EDITABLE", "仅未发货开放订单可修改地址。", facts)
-    for case in order.after_sales:
-        if case.status in ACTIVE_AFTER_SALES_STATUSES:
-            facts.update(after_sales_id=case.after_sales_id, after_sales_status=case.status)
-            return _result("deny", "ORDER_AFTER_SALES_ACTIVE", "订单已有在途售后。", facts)
+    rule = address_refund_rule(order)
+    if rule is not None:
+        decision: PolicyDecision = "require_human" if rule == "REFUND_HISTORY_REVIEW" else "deny"
+        return _result(decision, rule, "当前售后记录限制改址。", facts)
     return _result("allow", "ADDRESS_EDITABLE", "订单尚未发货，可修改地址。", facts)

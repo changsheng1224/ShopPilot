@@ -82,6 +82,29 @@ def test_installed_wheel_runs_bundled_scenarios(tmp_path: Path) -> None:
         check=True,
     )
     assert json.loads(verify.stdout)["passed"] == 5
+    (chat,) = (
+        entry
+        for entry in installed.rglob("shoppilot.exe" if os.name == "nt" else "shoppilot")
+        if entry.is_file()
+    )
+    script = tmp_path / "steps.json"
+    script.write_text('[{"structured": {}}]', encoding="utf-8")
+    result = subprocess.run(
+        [str(chat), "chat", "--user", "buyer", "--debug-fsm", "--model-script", str(script)],
+        cwd=tmp_path,
+        env={
+            **env,
+            "PYTHONUTF8": "1",
+            "SHOPPILOT_LLM_PROVIDER": "fake",
+            "SHOPPILOT_CHECKPOINT_DB_PATH": str(tmp_path / "wheel-checkpoints.db"),
+        },
+        input="Hello\n",
+        encoding="utf-8",
+        capture_output=True,
+        check=True,
+    )
+    report = json.loads(result.stdout.splitlines()[-1])
+    assert report["fsm_state"] == "INIT" and report["trace"]["turn_index"] == 1
 
     # Exercise the installed HTTP application against the migrated, temporary database.
     api = subprocess.run(
@@ -91,6 +114,7 @@ def test_installed_wheel_runs_bundled_scenarios(tmp_path: Path) -> None:
             "from fastapi.testclient import TestClient\n"
             "from shoppilot.api.app import create_app\n"
             "with TestClient(create_app()) as client:\n"
+            "    assert client.get('/openapi.json').json()['info']['version'] == '0.3.0'\n"
             "    result = client.post('/api/debug/reset-seed', "
             "json={'seed_file':'policy_pricing_cases.yaml'})\n"
             "    result.raise_for_status()\n"

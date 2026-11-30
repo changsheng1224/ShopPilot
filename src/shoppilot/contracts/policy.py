@@ -1,9 +1,9 @@
 """Policy decision and refund quote contracts."""
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import Field, StrictInt
 
 from shoppilot.contracts.common import Cents, Identifier, ReadModel
 
@@ -44,7 +44,7 @@ class RefundBreakdownLine(ReadModel):
 
 class RefundQuotePayload(ReadModel):
     order_id: Identifier
-    order_version: int = Field(ge=1)
+    order_version: Annotated[StrictInt, Field(ge=1)]
     item_ids: tuple[Identifier, ...]
     reason_code: ReasonCode
     max_refundable_cents: Cents

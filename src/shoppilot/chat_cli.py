@@ -1,0 +1,88 @@
+"""Interactive after-sales console using the same turn service as the HTTP endpoint."""
+
+import json
+import sys
+from functools import partial
+from pathlib import Path
+from uuid import uuid4
+
+from pydantic import TypeAdapter, ValidationError
+
+from shoppilot.config import Settings, require_resettable_env
+from shoppilot.contracts.fsm import ChatRequest
+from shoppilot.db.migrations import upgrade_head
+from shoppilot.db.seeder import BuiltinSeed, builtin_seed_path, reset_and_load_seed
+from shoppilot.db.session import SessionLocal, create_db_engine
+from shoppilot.db.snapshot import diff_db_snapshots, export_db_snapshot
+from shoppilot.graphs.checkpointer import open_checkpointer
+from shoppilot.graphs.runtime import ChatService, utc_now
+from shoppilot.llm import ChatModelProtocol, create_chat_model
+from shoppilot.llm.fake import ScriptedFakeChatModel, ScriptedStep
+
+
+def _chat_model(settings: Settings, script: Path | None) -> ChatModelProtocol:
+    if script is None:
+        return create_chat_model(settings)
+    if settings.llm_provider != "fake":
+        raise ValueError("--model-script requires SHOPPILOT_LLM_PROVIDER=fake.")
+    try:
+        steps = TypeAdapter(list[ScriptedStep]).validate_json(script.read_bytes(), strict=True)
+    except ValidationError:
+        raise ValueError(
+            "--model-script must contain a JSON array of ScriptedStep objects."
+        ) from None
+    return ScriptedFakeChatModel(steps)
+
+
+def run_chat(
+    user: str,
+    session_id: str | None,
+    scenario: Path | None,
+    model_script: Path | None,
+    debug_fsm: bool,
+) -> int:
+    settings = Settings()
+    if scenario is not None:
+        require_resettable_env(settings)
+    model = _chat_model(settings, model_script)
+    engine = create_db_engine(settings.db_url, echo=settings.echo_sql)
+    sessions = partial(SessionLocal, bind=engine)
+    thread = session_id if session_id is not None else uuid4().hex
+    try:
+        anchor = None
+        if scenario is not None:
+            if not scenario.exists() and str(scenario) in set(BuiltinSeed):
+                scenario = builtin_seed_path(BuiltinSeed(str(scenario)))
+            upgrade_head(settings.db_url)
+            with sessions() as session:
+                anchor = reset_and_load_seed(session, scenario, settings).anchor_time
+        print(f"会话 {thread}")
+        if anchor is not None:
+            print(f"演练基准时钟 {anchor.isoformat()}")
+        with open_checkpointer(settings.checkpoint_db_path) as saver:
+            service = ChatService(
+                sessions, saver, model, settings, clock=lambda: anchor or utc_now()
+            )
+            while True:
+                try:
+                    message = input("买家> " if sys.stdin.isatty() else "").strip()
+                except EOFError:
+                    return 0
+                if message.lower() in {"exit", "quit"}:
+                    return 0
+                if not message:
+                    continue
+                request = ChatRequest(session_id=thread, user_id=user, message=message)
+                if debug_fsm:
+                    with sessions() as session:
+                        before = export_db_snapshot(session, include_idempotency=True)
+                result = service.chat(request, debug_fsm=debug_fsm)
+                print(result.reply, flush=True)
+                if debug_fsm:
+                    with sessions() as session:
+                        after = export_db_snapshot(session, include_idempotency=True)
+                    report = result.model_dump(mode="json", exclude={"reply"})
+                    report["db_diff"] = diff_db_snapshots(before, after)
+                    print(json.dumps(report, ensure_ascii=False), flush=True)
+    finally:
+        engine.dispose()

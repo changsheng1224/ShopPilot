@@ -1,8 +1,8 @@
 [project]
 name = "shoppilot"
-version = "0.1.0"
+version = "0.3.0"
 description = "Deterministic commerce services for a simulated customer support agent."
-requires-python = ">=3.12"
+requires-python = ">=3.12,<4"
 dependencies = [
     "fastapi>=0.115,<1",
     "uvicorn>=0.32,<1",
@@ -11,9 +11,14 @@ dependencies = [
     "sqlalchemy>=2.0,<3",
     "alembic>=1.14,<2",
     "pyyaml>=6,<7",
+    "langgraph>=1.2,<2",
+    "langgraph-checkpoint-sqlite>=3.1,<4",
+    "langchain-core>=1,<2",
+    "langchain-openai>=1,<2",
 ]
 
 [project.scripts]
+shoppilot = "shoppilot.cli:main"
 shoppilot-cli = "shoppilot.cli:main"
 
 [tool.poetry]

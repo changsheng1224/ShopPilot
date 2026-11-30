@@ -277,7 +277,7 @@ def test_quote_after_prior_clawback_drives_implicit_red_line(shop: Session) -> N
     shop.execute(
         update(AfterSales)
         .where(AfterSales.after_sales_id == "returned")
-        .values(after_sales_type="REFUND_ONLY")
+        .values(after_sales_type="REFUND_ONLY", full_line_refund=False)
     )
     assert cash(shop, order=oid, item="paid-headset").facts["refund_cents"] == 15000
 
