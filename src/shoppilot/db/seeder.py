@@ -74,7 +74,7 @@ def reset_and_load_seed(
     return result
 
 
-def _demo_seed_path() -> Path:
+def demo_seed_path() -> Path:
     relative = Path("seeds/demo_base.yaml")
     checkout = Path(__file__).resolve().parents[3] / relative
     if checkout.is_file():
@@ -90,7 +90,7 @@ def main() -> None:
     args = parser.parse_args()
     settings = Settings()
     require_resettable_env(settings)
-    seed = _load_seed(args.seed or _demo_seed_path())
+    seed = _load_seed(args.seed or demo_seed_path())
     upgrade_head(settings.db_url)
     engine = create_db_engine(settings.db_url, echo=settings.echo_sql)
     try:
