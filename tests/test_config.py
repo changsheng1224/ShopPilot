@@ -10,8 +10,8 @@ from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
 @pytest.fixture
 def settings_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.chdir(tmp_path)
-    for key in ("ENV", "DB_URL", "ECHO_SQL"):
-        monkeypatch.delenv(f"SHOPPILOT_{key}", raising=False)
+    for field in Settings.model_fields:
+        monkeypatch.delenv(f"SHOPPILOT_{field.upper()}", raising=False)
     return tmp_path
 
 
@@ -24,6 +24,10 @@ def test_defaults_and_environment_overrides(
         "sqlite:///shoppilot.db",
         False,
     )
+    assert defaults.llm_provider == "fake" and defaults.llm_api_key is None
+    assert defaults.checkpoint_db_path == Path("shoppilot_checkpoints.db")
+    assert (defaults.llm_timeout_seconds, defaults.llm_max_retries) == (30, 2)
+    assert (defaults.max_tool_steps_per_turn, defaults.fsm_recursion_limit) == (6, 25)
     (settings_dir / ".env").write_text(
         "SHOPPILOT_ENV=eval\nSHOPPILOT_DB_URL=sqlite:///evaluation.db", encoding="utf-8"
     )
@@ -50,6 +54,57 @@ def test_production_reset_is_refused(settings_dir: Path, monkeypatch: pytest.Mon
     with pytest.raises(ShopPilotDomainError) as refused:
         require_resettable_env(Settings())
     assert refused.value.error_code is ErrorCode.FORBIDDEN_ENV
+
+
+def test_fsm_settings_from_environment(settings_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for key, value in {
+        "LLM_PROVIDER": "openai_compatible",
+        "LLM_BASE_URL": "https://model.example/v1",
+        "LLM_API_KEY": "fixture-secret",
+        "LLM_MODEL": "demo",
+        "LLM_TIMEOUT_SECONDS": "3.5",
+        "LLM_MAX_RETRIES": "0",
+        "FSM_RECURSION_LIMIT": "19",
+        "MAX_TOOL_STEPS_PER_TURN": "4",
+        "CHECKPOINT_DB_PATH": "session.db",
+    }.items():
+        monkeypatch.setenv("SHOPPILOT_" + key, value)
+    config = Settings()
+    assert str(config.llm_base_url) == "https://model.example/v1"
+    assert (config.llm_provider, config.llm_model) == ("openai_compatible", "demo")
+    assert config.llm_api_key and config.llm_api_key.get_secret_value() == "fixture-secret"
+    assert "fixture-secret" not in repr(config) + config.model_dump_json()
+    assert (config.llm_timeout_seconds, config.llm_max_retries) == (3.5, 0)
+    assert (config.max_tool_steps_per_turn, config.fsm_recursion_limit) == (4, 19)
+    assert config.checkpoint_db_path == Path("session.db")
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("llm_timeout_seconds", 0),
+        ("llm_timeout_seconds", float("inf")),
+        ("llm_max_retries", -1),
+        ("max_tool_steps_per_turn", True),
+        ("max_tool_steps_per_turn", 1.5),
+        ("max_tool_steps_per_turn", 0),
+        ("fsm_recursion_limit", -1),
+        ("llm_provider", "fallback"),
+    ],
+)
+def test_invalid_fsm_configuration_is_rejected(field: str, value: object) -> None:
+    with pytest.raises(ValidationError) as invalid:
+        Settings.model_validate({field: value})
+    error = invalid.value.errors()[0]
+    assert error["loc"] == (field,) and error["type"] != "extra_forbidden"
+
+
+@pytest.mark.parametrize(
+    "db_url", ["sqlite:///business store.db", "sqlite:///file:business%20store.db?uri=True"]
+)
+def test_checkpoint_store_cannot_alias_business_sqlite(settings_dir: Path, db_url: str) -> None:
+    with pytest.raises(ValidationError, match="separate"):
+        Settings(db_url=db_url, checkpoint_db_path=settings_dir / "business store.db")
 
 
 def test_unknown_environment_is_rejected(

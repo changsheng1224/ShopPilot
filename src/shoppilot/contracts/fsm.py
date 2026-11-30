@@ -1,0 +1,137 @@
+"""Wire and checkpoint contracts shared by the chat runtime and after-sales graph."""
+
+from typing import Annotated, Literal, Self
+
+from pydantic import Field, JsonValue, StrictInt, model_validator
+
+from shoppilot.contracts.common import Cents, Identifier, ReadModel
+from shoppilot.contracts.policy import ReasonCode
+from shoppilot.contracts.tools import ToolResult
+
+type FsmState = Literal[
+    "INIT",
+    "IDENTIFY_ORDER",
+    "CHECK_ELIGIBILITY",
+    "AWAITING_USER_CONFIRM",
+    "EXECUTE_MUTATION",
+    "SETTLED",
+    "ESCALATED",
+]
+type AfterSalesIntent = Literal["RETURN_REFUND", "REFUND_ONLY", "EXCHANGE", "CHANGE_ADDRESS"]
+type PositiveIndex = Annotated[StrictInt, Field(ge=1)]
+
+
+class ConfirmationChanges(ReadModel):
+    intent: AfterSalesIntent | None = None
+    order_id: Identifier | None = None
+    item_id: Identifier | None = None
+    reason_code: ReasonCode | None = None
+    reason: Identifier | None = None
+    refund_cents: Cents | None = None
+    shipping_refund_cents: Cents | None = None
+    target_sku_id: Identifier | None = None
+    new_address: Identifier | None = None
+
+
+class ConfirmationDecision(ReadModel):
+    action: Literal["confirm", "modify", "cancel", "clarify"]
+    changes: ConfirmationChanges | None = None
+
+    @model_validator(mode="after")
+    def check_changes(self) -> Self:
+        if self.action == "modify":
+            if self.changes is None or not self.changes.model_dump(exclude_none=True):
+                raise ValueError("A modification requires at least one changed field.")
+        elif self.changes is not None:
+            raise ValueError("Only a modification can include changed fields.")
+        return self
+
+
+class ConfirmationSnapshot(ReadModel):
+    intent: AfterSalesIntent
+    order_id: Identifier
+    order_version: PositiveIndex
+    confirm_turn_id: PositiveIndex | None = None
+    item_id: Identifier | None = None
+    reason_code: ReasonCode | None = None
+    reason: Identifier | None = None
+    refund_cents: Cents = 0
+    shipping_refund_cents: Cents = 0
+    quote_hash: Identifier | None = None
+    target_sku_id: Identifier | None = None
+    new_address: Identifier | None = None
+
+    @model_validator(mode="after")
+    def check_intent_fields(self) -> Self:
+        if self.intent == "CHANGE_ADDRESS":
+            claim = (
+                self.item_id,
+                self.reason_code,
+                self.reason,
+                self.quote_hash,
+                self.target_sku_id,
+            )
+            if (
+                self.new_address is None
+                or any(claim)
+                or self.refund_cents
+                or self.shipping_refund_cents
+            ):
+                raise ValueError(
+                    "An address change requires a new address and no after-sales claim."
+                )
+            return self
+        if self.new_address is not None or None in (self.item_id, self.reason_code, self.reason):
+            raise ValueError("An after-sales claim requires an item and reason.")
+        if self.intent == "EXCHANGE":
+            if (
+                self.target_sku_id is None
+                or self.quote_hash
+                or self.refund_cents
+                or self.shipping_refund_cents
+            ):
+                raise ValueError("An exchange requires a target SKU and no cash quote or refund.")
+        elif (
+            self.target_sku_id is not None
+            or self.quote_hash is None
+            or "refund_cents" not in self.model_fields_set
+        ):
+            raise ValueError("A cash claim requires an explicit item amount and a bound quote.")
+        return self
+
+
+class ToolCallTrace(ReadModel):
+    args: dict[str, JsonValue]
+    result: ToolResult
+
+
+class NodeToolTrace(ReadModel):
+    fsm_state: FsmState
+    allowed_tools: tuple[Identifier, ...]
+    calls: tuple[ToolCallTrace, ...] = ()
+
+
+class FsmTurnTrace(ReadModel):
+    turn_index: PositiveIndex
+    start_state: FsmState
+    end_state: FsmState
+    nodes: tuple[NodeToolTrace, ...]
+    bound_order_id: Identifier | None = None
+    bound_item_id: Identifier | None = None
+
+
+class ChatRequest(ReadModel):
+    session_id: Identifier
+    user_id: Identifier
+    message: Identifier
+
+
+class ChatResponse(ReadModel):
+    session_id: Identifier
+    reply: Identifier
+    fsm_state: FsmState
+    allowed_tools: tuple[Identifier, ...]
+    bound_order_id: Identifier | None = None
+    bound_item_id: Identifier | None = None
+    entity_id: Identifier | None = None
+    trace: FsmTurnTrace | None = None

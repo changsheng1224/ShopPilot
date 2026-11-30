@@ -149,7 +149,12 @@ def test_unmigrated_health_and_sanitized_sql_error(tmp_db_url: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("code", "status"), [(ErrorCode.VERSION_CONFLICT, 409), (ErrorCode.VALIDATION_ERROR, 400)]
+    ("code", "status"),
+    [
+        (ErrorCode.VERSION_CONFLICT, 409),
+        (ErrorCode.VALIDATION_ERROR, 400),
+        (ErrorCode.TOOL_NOT_ALLOWED_IN_STATE, 403),
+    ],
 )
 def test_domain_errors_use_shared_http_envelope(
     tmp_db_url: str, code: ErrorCode, status: int
@@ -168,6 +173,19 @@ def test_domain_errors_use_shared_http_envelope(
         "message": "Rejected.",
         "detail": "Business rule.",
     }
+
+
+def test_unavailable_model_returns_sanitized_service_error(tmp_db_url: str) -> None:
+    app = create_app(Settings(env="test", db_url=tmp_db_url))
+
+    def unavailable() -> None:
+        raise ShopPilotDomainError(ErrorCode.LLM_UNAVAILABLE, "private upstream diagnostics")
+
+    app.dependency_overrides[get_db_session] = unavailable
+    with TestClient(app) as web:
+        response = web.get("/api/debug/products")
+    assert response.status_code == 503 and response.json()["error_code"] == "LLM_UNAVAILABLE"
+    assert "private upstream diagnostics" not in response.text
 
 
 def test_openapi_documents_routes_and_actual_error_models(client: TestClient) -> None:
