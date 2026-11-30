@@ -5,7 +5,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
-from langchain_core.messages import AIMessage, MessageLikeRepresentation, SystemMessage
+from langchain_core.messages import (
+    AIMessage,
+    MessageLikeRepresentation,
+    SystemMessage,
+    convert_to_messages,
+)
 from langchain_openai import ChatOpenAI
 from openai import APIError
 from pydantic import BaseModel, JsonValue, ValidationError
@@ -59,7 +64,9 @@ class _OpenAIChatModel:
     def invoke(
         self, messages: Messages, *, response_schema: type[BaseModel] | None = None
     ) -> AssistantReply:
-        prompt = list(messages)
+        if response_schema is not None and self.tools:
+            raise ValueError("Structured responses cannot be combined with tools.")
+        prompt = convert_to_messages(messages)
         runnable = (
             self.client.bind_tools(
                 [{"type": "function", "function": tool.model_dump()} for tool in self.tools]
@@ -69,7 +76,12 @@ class _OpenAIChatModel:
         )
         if response_schema is not None:
             schema = json.dumps(response_schema.model_json_schema(), ensure_ascii=False)
-            prompt.insert(0, SystemMessage(content=f"Return a JSON object matching {schema}"))
+            instructions: list[str] = [msg.text for msg in prompt if isinstance(msg, SystemMessage)]
+            instructions.append(f"Return a JSON object matching {schema}")
+            prompt = [
+                SystemMessage(content="\n\n".join(instructions)),
+                *(msg for msg in prompt if not isinstance(msg, SystemMessage)),
+            ]
             runnable = runnable.bind(response_format={"type": "json_object"})
         try:
             answer = runnable.invoke(prompt)

@@ -54,12 +54,16 @@ def export_db_snapshot(
     ignore_tables: Collection[str] = ("alembic_version", "idempotency_records"),
     ignore_fields: Collection[str] = ("created_at", "updated_at"),
     include_idempotency: bool = False,
+    include_audit: bool = False,
 ) -> Snapshot:
     connection = session.connection()
     snapshot: Snapshot = {}
     for name, table in sorted(Base.metadata.tables.items()):
         if name == "idempotency_records":
             if not include_idempotency:
+                continue
+        elif name == "guardrail_audit_logs":
+            if not include_audit:
                 continue
         elif name in ignore_tables:
             continue

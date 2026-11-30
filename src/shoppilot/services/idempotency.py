@@ -65,6 +65,20 @@ def _replay(digest: str, stored_hash: str, snapshot: dict[str, object]) -> Mutat
     return MutationResult.model_validate(snapshot).model_copy(update={"replayed": True})
 
 
+def read_replay(
+    session: Session, *, idempotency_key: str, operation: str, digest: str
+) -> MutationResult | None:
+    """Read a committed receipt without reserving a key or flushing pending business changes."""
+    receipt = select(
+        IdempotencyRecord.request_hash, IdempotencyRecord.response_snapshot_json
+    ).where(
+        IdempotencyRecord.idempotency_key == idempotency_key,
+        IdempotencyRecord.operation == operation,
+    )
+    stored = session.connection().execute(receipt).one_or_none()
+    return _replay(digest, stored.request_hash, stored.response_snapshot_json) if stored else None
+
+
 def execute_idempotent(
     session: Session,
     *,
@@ -79,24 +93,21 @@ def execute_idempotent(
                 ErrorCode.VALIDATION_ERROR, "Missing idempotency key or operation."
             )
         digest = canonical_request_hash(payload)
-        receipt = select(
-            IdempotencyRecord.request_hash, IdempotencyRecord.response_snapshot_json
-        ).where(
-            IdempotencyRecord.idempotency_key == idempotency_key,
-            IdempotencyRecord.operation == operation,
-        )
         already_in_transaction = session.in_transaction()
-        stored = session.connection().execute(receipt).one_or_none()
-        if stored is not None:
-            result = _replay(digest, stored.request_hash, stored.response_snapshot_json)
+        result = read_replay(
+            session, idempotency_key=idempotency_key, operation=operation, digest=digest
+        )
+        if result is not None:
             if not already_in_transaction:
                 session.commit()
             return result
 
         session.flush()
         if not _claim_after_read(session, idempotency_key, operation, digest):
-            winner = session.connection().execute(receipt).one()
-            result = _replay(digest, winner.request_hash, winner.response_snapshot_json)
+            result = read_replay(
+                session, idempotency_key=idempotency_key, operation=operation, digest=digest
+            )
+            assert result is not None  # The competing reservation committed its receipt.
         else:
             result = action()
             if not result.ok:

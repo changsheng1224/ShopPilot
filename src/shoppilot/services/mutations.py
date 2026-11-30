@@ -78,6 +78,17 @@ def _receipt(
     )
 
 
+def address_request_payload(
+    *, order_id: str, expected_version: int, new_address: str, policy_checked: bool
+) -> dict[str, object]:
+    return {
+        "order_id": order_id,
+        "expected_version": expected_version,
+        "new_address": new_address,
+        **({"policy_checked": True} if policy_checked else {}),
+    }
+
+
 def update_shipping_address(
     session: Session,
     *,
@@ -105,12 +116,12 @@ def update_shipping_address(
         session,
         idempotency_key=idempotency_key,
         operation="update_shipping_address",
-        payload={
-            "order_id": order_id,
-            "expected_version": expected_version,
-            "new_address": new_address,
-            **({"policy_checked": True} if recheck is not None else {}),
-        },
+        payload=address_request_payload(
+            order_id=order_id,
+            expected_version=expected_version,
+            new_address=new_address,
+            policy_checked=recheck is not None,
+        ),
         action=action,
     )
 
@@ -277,6 +288,35 @@ def _full_line_request(
     return whole
 
 
+def after_sales_request_payload(
+    *,
+    order_id: str,
+    item_id: str,
+    expected_order_version: int,
+    after_sales_type: AfterSalesType,
+    refund_cents: int,
+    shipping_refund_cents: int,
+    reason_code: ReasonCode,
+    reason: str,
+    target_sku_id: str | None = None,
+    policy_checked: bool,
+    quote_confirmation: dict[str, object] | None,
+) -> dict[str, object]:
+    return {
+        "order_id": order_id,
+        "item_id": item_id,
+        "expected_order_version": expected_order_version,
+        "after_sales_type": after_sales_type,
+        "refund_cents": refund_cents,
+        "shipping_refund_cents": shipping_refund_cents,
+        "reason_code": reason_code,
+        "reason": reason,
+        "target_sku_id": target_sku_id,
+        # A checked exchange includes this field even though its cash quote is absent.
+        **({"confirmed_quote": quote_confirmation} if policy_checked else {}),
+    }
+
+
 def create_after_sales_request(
     session: Session,
     *,
@@ -389,19 +429,19 @@ def create_after_sales_request(
         session,
         idempotency_key=idempotency_key,
         operation="create_after_sales_request",
-        payload={
-            "order_id": order_id,
-            "item_id": item_id,
-            "expected_order_version": expected_order_version,
-            "after_sales_type": after_sales_type,
-            "refund_cents": refund_cents,
-            "shipping_refund_cents": shipping_refund_cents,
-            "reason_code": reason_code,
-            "reason": reason,
-            "target_sku_id": target_sku_id,
-            # Even an exchange without a cash quote must replay a policy-checked receipt.
-            **({"confirmed_quote": quote_confirmation} if recheck is not None else {}),
-        },
+        payload=after_sales_request_payload(
+            order_id=order_id,
+            item_id=item_id,
+            expected_order_version=expected_order_version,
+            after_sales_type=after_sales_type,
+            refund_cents=refund_cents,
+            shipping_refund_cents=shipping_refund_cents,
+            reason_code=reason_code,
+            reason=reason,
+            target_sku_id=target_sku_id,
+            policy_checked=recheck is not None,
+            quote_confirmation=quote_confirmation,
+        ),
         action=action,
     )
 

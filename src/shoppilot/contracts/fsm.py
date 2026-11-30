@@ -5,6 +5,7 @@ from typing import Annotated, Literal, Self
 from pydantic import Field, JsonValue, StrictInt, model_validator
 
 from shoppilot.contracts.common import Cents, Identifier, ReadModel
+from shoppilot.contracts.guard_decision import GuardrailDecision
 from shoppilot.contracts.policy import ReasonCode
 from shoppilot.contracts.tools import ToolResult
 
@@ -109,10 +110,12 @@ class NodeToolTrace(ReadModel):
     fsm_state: FsmState
     allowed_tools: tuple[Identifier, ...]
     calls: tuple[ToolCallTrace, ...] = ()
+    guardrail_events: tuple[GuardrailDecision, ...] = ()
     event: str | None = None
 
 
 class FsmTurnTrace(ReadModel):
+    input_guard: GuardrailDecision | None = None
     turn_index: PositiveIndex
     start_state: FsmState
     end_state: FsmState

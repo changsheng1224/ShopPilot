@@ -3,7 +3,8 @@
 import argparse
 import json
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -204,10 +205,50 @@ def _run_checks(ctx: ToolContext) -> list[dict[str, object]]:
     return results
 
 
+@contextmanager
+def _verification_context() -> Iterator[tuple[ToolContext, Settings]]:
+    with TemporaryDirectory(prefix="shoppilot-verify-") as temporary:
+        url = URL.create("sqlite", database=str(Path(temporary) / "verify.db")).render_as_string()
+        settings = Settings(
+            _env_file=None,
+            _env_prefix="SHOPPILOT_OFFLINE_VERIFIER_",
+            env="test",
+            db_url=url,
+            checkpoint_db_path=Path(temporary) / "checkpoint.db",
+            llm_provider="fake",
+            echo_sql=False,
+        )
+        upgrade_head(url)
+        engine = create_db_engine(url)
+        try:
+            with SessionLocal(bind=engine) as session:
+                seed = reset_and_load_seed(
+                    session, builtin_seed_path(BuiltinSeed.POLICY_PRICING), settings
+                )
+                yield ToolContext(session, now=seed.anchor_time, actor_user_id="buyer"), settings
+        finally:
+            engine.dispose()
+
+
+def _verify_guardrails() -> int:
+    from shoppilot.guardrails.benchmark import BenchmarkReport, run_guardrail_checks
+
+    report = BenchmarkReport()
+    try:
+        with _verification_context() as (ctx, settings):
+            run_guardrail_checks(ctx, settings, report)
+    except Exception as exc:
+        # Return machine-readable failures without exposing raw inputs or database URLs.
+        report.error = f"Verification failed ({type(exc).__name__})."
+    print(json.dumps(report.json_fields()))
+    return int(report.error is not None)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("verify-policies", help="Verify the bundled commerce policies.")
+    commands.add_parser("verify-guardrails", help="Verify the bundled offline guardrail scenarios.")
     chat = commands.add_parser("chat", help="Open a buyer chat session.")
     chat.add_argument("--user", required=True)
     chat.add_argument("--session")
@@ -215,6 +256,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     chat.add_argument("--model-script", type=Path, help="JSON file of offline model steps.")
     chat.add_argument("--debug-fsm", action="store_true")
     args = parser.parse_args(argv)
+    if args.command == "verify-guardrails":
+        return _verify_guardrails()
     if args.command == "chat":
         from shoppilot.chat_cli import run_chat
 
@@ -233,22 +276,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     results: list[dict[str, object]] = []
     error: str | None = None
     try:
-        with TemporaryDirectory(prefix="shoppilot-verify-") as temporary:
-            url = URL.create(
-                "sqlite", database=str(Path(temporary) / "verify.db")
-            ).render_as_string()
-            settings = Settings(_env_file=None, env="test", db_url=url, echo_sql=False)
-            upgrade_head(url)
-            engine = create_db_engine(url)
-            try:
-                with SessionLocal(bind=engine) as session:
-                    seed = reset_and_load_seed(
-                        session, builtin_seed_path(BuiltinSeed.POLICY_PRICING), settings
-                    )
-                    ctx = ToolContext(session, now=seed.anchor_time, actor_user_id="buyer")
-                    results = _run_checks(ctx)
-            finally:
-                engine.dispose()
+        with _verification_context() as (ctx, _):
+            results = _run_checks(ctx)
     except Exception as exc:
         # Setup and cleanup failures must also reach automation as JSON and a failed exit.
         error = f"{type(exc).__name__}: {exc}"

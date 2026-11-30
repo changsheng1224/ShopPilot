@@ -1,5 +1,6 @@
 """Compile the seven-node FSM with separate public turn inputs and private checkpoint state."""
 
+from copy import copy
 from typing import cast
 
 from langchain_core.runnables import RunnableConfig
@@ -15,6 +16,8 @@ from shoppilot.contracts.fsm import FsmState
 from shoppilot.graphs.nodes import run_node
 from shoppilot.graphs.state import AfterSalesState, TurnInput, Visit
 from shoppilot.graphs.tool_binder import StateToolBinder
+from shoppilot.guardrails.output_guard import ModelComplianceReviewer, OutputComplianceGuard
+from shoppilot.guardrails.tool_guard import ToolGuardrailMiddleware
 from shoppilot.llm import ChatModelProtocol
 from shoppilot.tools import ToolContext
 
@@ -63,7 +66,11 @@ def build_after_sales_graph(
     binder: StateToolBinder | None = None,
 ) -> AfterSalesGraph:
     config = settings or Settings()
-    tools = binder or StateToolBinder()
+    tools = copy(binder) if binder is not None else StateToolBinder()
+    tools.middleware = ToolGuardrailMiddleware(config)
+    output = OutputComplianceGuard(
+        config, reviewer=ModelComplianceReviewer(model) if config.llm_guard_model is None else None
+    )
     graph = StateGraph(
         AfterSalesState,
         context_schema=ToolContext,
@@ -82,7 +89,10 @@ def build_after_sales_graph(
                 raise ShopPilotDomainError(ErrorCode.NOT_FOUND, "未找到会话。")
             current = state.copy()
             current["user_id"], current["session_id"] = actor, thread
-            return run_node(Visit(current, name, model, tools, runtime.context, limit))
+            visit = Visit(current, name, model, tools, runtime.context, limit, output)
+            if not visit.admit_input(config.guardrail_max_input_chars):
+                return visit.finish()
+            return run_node(visit)
 
         graph.add_node(name, visit, input_schema=AfterSalesState)
 
@@ -134,7 +144,12 @@ def invoke_after_sales_turn(
             if prior.values.get("turn_index") != turn["turn_index"] - 1:
                 raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "会话轮次不连续。")
             if prior.next:
-                graph.invoke(None, config, context=context, durability="sync")
+                resumed = cast(
+                    AfterSalesState, graph.invoke(None, config, context=context, durability="sync")
+                )
+                # A message sent before this confirmation card cannot authorize its terms.
+                if resumed["fsm_state"] == "AWAITING_USER_CONFIRM":
+                    return resumed
     # LangGraph types its mapping output generically even with a declared output_schema.
     return cast(
         AfterSalesState,

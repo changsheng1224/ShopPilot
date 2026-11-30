@@ -6,13 +6,12 @@ from typing import assert_never
 from pydantic import ValidationError
 
 from shoppilot.contracts.common import MutationResult
+from shoppilot.contracts.confirmation import build_idempotency_key, confirmation_business_args
 from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
 from shoppilot.contracts.fsm import ConfirmationChanges, ConfirmationDecision, ConfirmationSnapshot
 from shoppilot.contracts.policy import EligibilityResult, RefundQuote
 from shoppilot.contracts.tools import ToolResult
 from shoppilot.graphs.guards import (
-    PROPOSAL_SCHEMAS,
-    build_idempotency_key,
     can_enter_execute_mutation,
     prepare_confirmation_snapshot,
 )
@@ -57,7 +56,7 @@ def _card(snapshot: ConfirmationSnapshot, state: AfterSalesState) -> str:
 def _reject_calls(visit: Visit, calls: tuple[ToolCallProposal, ...]) -> None:
     for call in calls:
         visit.dispatch([call])
-    visit.wait("当前步骤无法执行该操作，请说明您的售后诉求。", "tool_blocked")
+    visit.wait(fallback_reply="当前步骤无法执行该操作，请说明您的售后诉求。", event="tool_blocked")
 
 
 def _init(visit: Visit) -> None:
@@ -74,15 +73,9 @@ def _init(visit: Visit) -> None:
     except ValidationError:
         hints = ConfirmationChanges()
     if not hints.intent:
-        visit.wait("您想办理退货退款、仅退款、换货，还是修改收货地址？")
+        visit.wait(fallback_reply="您想办理退货退款、仅退款、换货，还是修改收货地址？")
         return
     apply_changes(visit.state, hints)
-
-
-def _business_args(snapshot: ConfirmationSnapshot) -> dict[str, object]:
-    values = snapshot.model_dump()
-    values["after_sales_type"] = snapshot.intent
-    return {name: values[name] for name in PROPOSAL_SCHEMAS[snapshot.intent].model_fields}
 
 
 def _recheck(visit: Visit) -> None:
@@ -105,11 +98,11 @@ def _confirm(visit: Visit) -> None:
     state = visit.state
     snapshot = ConfirmationSnapshot.model_validate(state.get("confirmation_snapshot"), strict=True)
     if not visit.new_turn:
-        visit.wait(_card(snapshot, state), "card_displayed")
+        visit.wait(fallback_reply=_card(snapshot, state), event="card_displayed")
         return
     answer = visit.ask(
         "判断买家最新一句是否明确确认当前卡片。改动任何字段为 modify；不明确时 clarify。",
-        _business_args(snapshot),
+        confirmation_business_args(snapshot),
         ConfirmationDecision,
     )
     if answer.tool_calls:
@@ -118,7 +111,7 @@ def _confirm(visit: Visit) -> None:
     try:
         decision = answer.parse_structured(ConfirmationDecision)
     except ValidationError:
-        visit.wait(_card(snapshot, state), "clarify")
+        visit.wait(fallback_reply=_card(snapshot, state), event="clarify")
         return
     if decision.action == "cancel":
         close_claim(visit, "已取消本次售后申请。", "cancel")
@@ -133,13 +126,13 @@ def _confirm(visit: Visit) -> None:
             update={"confirm_turn_id": state["turn_index"]}
         ).model_dump(mode="json")
         state["user_confirmed"] = True
-        if can_enter_execute_mutation(state, _business_args(snapshot)):
+        if can_enter_execute_mutation(state, confirmation_business_args(snapshot)):
             state["fsm_state"] = "EXECUTE_MUTATION"
             visit.event = "confirm"
         else:
             _recheck(visit)
     else:
-        visit.wait(_card(snapshot, state), "clarify")
+        visit.wait(fallback_reply=_card(snapshot, state), event="clarify")
 
 
 def _write_failure(visit: Visit, result: ToolResult) -> None:
@@ -165,7 +158,16 @@ def _write_failure(visit: Visit, result: ToolResult) -> None:
         if (now if now.tzinfo else now.replace(tzinfo=UTC)) >= quote.expires_at:
             _recheck(visit)
             return
-    escalate(visit, result.model_dump(mode="json"))
+    if "violation_type" in result.facts:
+        escalate(
+            visit,
+            {
+                "violation_type": result.facts["violation_type"],
+                "fallback_action": result.facts["fallback_action"],
+            },
+        )
+    else:
+        escalate(visit, result.model_dump(mode="json"))
 
 
 def _settle(visit: Visit, result: ToolResult, card: ConfirmationSnapshot) -> None:
@@ -189,6 +191,8 @@ def _settle(visit: Visit, result: ToolResult, card: ConfirmationSnapshot) -> Non
     ):
         escalate(visit, {"error_code": "INVALID_RECEIPT", "tool_name": result.tool_name})
         return
+    if not receipt.replayed:
+        visit.state["session_write_count"] += 1
     visit.state.update(
         AfterSalesState(
             fsm_state="SETTLED",
@@ -204,13 +208,9 @@ def _execute(visit: Visit) -> None:
     card = ConfirmationSnapshot.model_validate(state.get("confirmation_snapshot"), strict=True)
     pending = state.get("pending_proposal")
     if pending is None:
-        try:
-            answer = visit.ask("仅提交一个匹配已确认业务字段的工具调用。", _business_args(card))
-        except ShopPilotDomainError as exc:
-            escalate(
-                visit, {"error_code": exc.error_code.value, "explanation": "未能取得写入提案。"}
-            )
-            return
+        answer = visit.ask(
+            "仅提交一个匹配已确认业务字段的工具调用。", confirmation_business_args(card)
+        )
         calls = answer.tool_calls
         if (
             len(calls) == 1
@@ -258,15 +258,25 @@ def run_node(visit: Visit) -> AfterSalesState:
                 visit.state.get("mutation_receipt"), strict=True
             )
             if receipt.entity_type == "order":
-                visit.wait(f"订单 {receipt.entity_id} 的收货地址已更新。")
+                visit.wait(fallback_reply=f"订单 {receipt.entity_id} 的收货地址已更新。")
             else:
-                visit.wait(f"售后申请已受理，单号 {receipt.entity_id}。可凭此单号查询处理进度。")
+                visit.wait(
+                    fallback_reply=(f"售后申请已受理，单号 {receipt.entity_id}。"
+                                    "可凭此单号查询处理进度。")
+                )
         case "ESCALATED":
             info = visit.state.get("escalation_info")
             if not info:
                 raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "缺少需要核实的事项。")
-            reason = info.get("explanation") or info.get("policy_notice") or info.get("error_code")
-            visit.wait(f"本次申请需要人工核实：{reason}。")
+            if info.get("decision") == "require_human":
+                visit.wait(fallback_reply=f"本次申请需要人工核实。{info['explanation']}")
+            else:
+                reason = {
+                    "WRITE_OUTCOME_UNKNOWN": "暂时无法确认申请是否已受理。",
+                    "INVALID_RECEIPT": "申请的处理结果需要复核。",
+                    "IDEMPOTENCY_CONFLICT": "本次申请与已有申请的记录不一致。",
+                }.get(str(info.get("error_code")), "申请信息需要进一步核对。")
+                visit.wait(fallback_reply=f"{reason}本次申请需要人工核实。")
         case _:
             assert_never(visit.node)
     return visit.finish()

@@ -35,7 +35,7 @@ def test_seed_query_and_snapshot_through_http(client: TestClient) -> None:
     assert health.json() == {
         "status": "ok",
         "db_connected": True,
-        "schema_version": "0004_full_line_refunds",
+        "schema_version": "0005_guardrail_audit_logs",
     }
     reset = client.post(RESET, json=SEED)
     assert reset.status_code == 200
@@ -180,16 +180,22 @@ def test_domain_errors_use_shared_http_envelope(
     }
 
 
-def test_unavailable_model_returns_sanitized_service_error(tmp_db_url: str) -> None:
+@pytest.mark.parametrize(
+    ("code", "status"), [(ErrorCode.LLM_UNAVAILABLE, 503), (ErrorCode.GUARDRAIL_BLOCKED, 403)]
+)
+def test_sensitive_domain_errors_are_sanitized(
+    tmp_db_url: str, code: ErrorCode, status: int
+) -> None:
     app = create_app(Settings(env="test", db_url=tmp_db_url))
 
     def unavailable() -> None:
-        raise ShopPilotDomainError(ErrorCode.LLM_UNAVAILABLE, "private upstream diagnostics")
+        raise ShopPilotDomainError(code, "private upstream diagnostics", "private rule")
 
     app.dependency_overrides[get_db_session] = unavailable
     with TestClient(app) as web:
         response = web.get("/api/debug/products")
-    assert response.status_code == 503 and response.json()["error_code"] == "LLM_UNAVAILABLE"
+    assert response.status_code == status and response.json()["error_code"] == code.value
+    assert response.json()["detail"] is None
     assert "private upstream diagnostics" not in response.text
 
 

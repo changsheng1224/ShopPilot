@@ -12,6 +12,19 @@ from shoppilot.contracts.fsm import (
     NodeToolTrace,
     ToolCallTrace,
 )
+from shoppilot.contracts.guardrail import (
+    BlockedContentSummary,
+    ComplianceReviewResult,
+    GuardFallbackAction,
+    GuardLayer,
+    GuardrailAuditRecord,
+    GuardrailDecision,
+    GuardViolationType,
+    InjectionRisk,
+    InputGuardResult,
+    OutputFactContext,
+    derive_allowed_amounts_cents,
+)
 
 __all__ = [
     "AfterSalesIntent",
@@ -24,4 +37,15 @@ __all__ = [
     "FsmTurnTrace",
     "NodeToolTrace",
     "ToolCallTrace",
+    "BlockedContentSummary",
+    "ComplianceReviewResult",
+    "GuardFallbackAction",
+    "GuardLayer",
+    "GuardViolationType",
+    "GuardrailAuditRecord",
+    "GuardrailDecision",
+    "InjectionRisk",
+    "InputGuardResult",
+    "OutputFactContext",
+    "derive_allowed_amounts_cents",
 ]

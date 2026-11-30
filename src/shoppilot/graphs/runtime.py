@@ -44,9 +44,8 @@ class ChatService:
         self._sessions = session_factory
         self._policy = policy if policy is not None else load_policy_config()
         self._clock = clock
-        self._binder = StateToolBinder()
         self._graph = build_after_sales_graph(
-            chat_model, settings=settings, binder=self._binder, checkpointer=checkpointer
+            chat_model, settings=settings, checkpointer=checkpointer
         )
 
     def chat(self, request: ChatRequest, *, debug_fsm: bool = False) -> ChatResponse:
@@ -78,7 +77,7 @@ class ChatService:
                 session_id=request.session_id,
                 reply=state["reply"],
                 fsm_state=state["fsm_state"],
-                allowed_tools=self._binder.allowed_tool_names(
+                allowed_tools=StateToolBinder.allowed_tool_names(
                     state["fsm_state"], state.get("intent")
                 ),
                 bound_order_id=state.get("bound_order_id"),

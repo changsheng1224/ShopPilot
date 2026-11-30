@@ -9,6 +9,7 @@ from sqlalchemy.util import asbool
 
 from shoppilot.contracts.common import Identifier
 from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
+from shoppilot.contracts.guardrail import DEFAULT_GUARDRAIL_MAX_INPUT_CHARS
 
 
 class Settings(BaseSettings):
@@ -28,11 +29,16 @@ class Settings(BaseSettings):
     llm_provider: Literal["openai_compatible", "fake"] = "fake"
     llm_base_url: AnyHttpUrl | None = None
     llm_model: Identifier | None = None
+    llm_guard_model: Identifier | None = None
     llm_api_key: SecretStr | None = Field(default=None, exclude=True, repr=False)
     llm_timeout_seconds: Annotated[float, Field(gt=0, allow_inf_nan=False)] = 30.0
     llm_max_retries: Annotated[int, Field(ge=0)] = 2
     max_tool_steps_per_turn: Annotated[int, Field(gt=0)] = 6
     fsm_recursion_limit: Annotated[int, Field(gt=0)] = 25
+    guardrail_max_input_chars: Annotated[int, Field(gt=0)] = DEFAULT_GUARDRAIL_MAX_INPUT_CHARS
+    guardrail_max_arg_chars: Annotated[int, Field(gt=0)] = 500
+    guardrail_max_writes_per_session: Annotated[int, Field(gt=0)] = 3
+    guardrail_output_max_regenerations: Annotated[int, Field(ge=0)] = 1
     checkpoint_db_path: Path = Field(default=Path("shoppilot_checkpoints.db"), strict=False)
 
     @model_validator(mode="after")

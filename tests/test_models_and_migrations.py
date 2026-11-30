@@ -34,7 +34,7 @@ from shoppilot.db.seeder import demo_seed_path, reset_and_load_seed
 from shoppilot.db.session import create_db_engine, get_db_session
 from shoppilot.db.snapshot import export_db_snapshot
 
-BUSINESS_TABLES = {
+MIGRATED_TABLES = {
     "users",
     "products",
     "skus",
@@ -46,6 +46,7 @@ BUSINESS_TABLES = {
     "after_sales",
     "dispute_tickets",
     "idempotency_records",
+    "guardrail_audit_logs",
 }
 
 
@@ -62,9 +63,9 @@ def test_upgrade_downgrade_and_reapply(tmp_db_url: str, engine: Engine) -> None:
     upgrade_head(tmp_db_url)
     upgrade_head(tmp_db_url)
     with engine.connect() as conn:
-        assert set(inspect(conn).get_table_names()) == BUSINESS_TABLES | {"alembic_version"}
+        assert set(inspect(conn).get_table_names()) == MIGRATED_TABLES | {"alembic_version"}
         context = MigrationContext.configure(conn)
-        assert context.get_current_revision() == "0004_full_line_refunds"
+        assert context.get_current_revision() == "0005_guardrail_audit_logs"
         assert compare_metadata(context, Base.metadata) == []
     command.downgrade(migration_config(tmp_db_url), "0001_init")
     with engine.connect() as conn:
@@ -75,8 +76,10 @@ def test_upgrade_downgrade_and_reapply(tmp_db_url: str, engine: Engine) -> None:
         assert MigrationContext.configure(conn).get_current_revision() is None
     upgrade_head(tmp_db_url)
     with engine.connect() as conn:
-        assert set(inspect(conn).get_table_names()) == BUSINESS_TABLES | {"alembic_version"}
-        assert MigrationContext.configure(conn).get_current_revision() == "0004_full_line_refunds"
+        assert set(inspect(conn).get_table_names()) == MIGRATED_TABLES | {"alembic_version"}
+        assert (
+            MigrationContext.configure(conn).get_current_revision() == "0005_guardrail_audit_logs"
+        )
 
 
 def test_refund_limit_migration_preserves_populated_order_history(

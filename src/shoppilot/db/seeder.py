@@ -9,12 +9,13 @@ from importlib.resources import files
 from pathlib import Path
 
 import yaml
+from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
 from shoppilot.config import Settings, require_resettable_env
 from shoppilot.contracts.common import ReadModel
 from shoppilot.db.migrations import upgrade_head
-from shoppilot.db.models import Base
+from shoppilot.db.models import Base, GuardrailAuditLog
 from shoppilot.db.seed_schema import BusinessSeedFile
 from shoppilot.db.session import SessionLocal, create_db_engine
 from shoppilot.db.snapshot import compute_db_state_hash, export_db_snapshot
@@ -56,6 +57,7 @@ def reset_and_load_seed(
         # Flush before replacing rows so commit cannot reintroduce old pending ORM objects.
         session.flush()
         connection = session.connection()
+        connection.execute(delete(GuardrailAuditLog))
         for table in reversed(tables):
             connection.execute(table.delete())
         for table in tables:
