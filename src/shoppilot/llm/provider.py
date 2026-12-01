@@ -12,7 +12,7 @@ from langchain_core.messages import (
     convert_to_messages,
 )
 from langchain_openai import ChatOpenAI
-from openai import APIError
+from openai import OpenAIError
 from pydantic import BaseModel, JsonValue, ValidationError
 
 from shoppilot.config import Settings
@@ -85,8 +85,13 @@ class _OpenAIChatModel:
             runnable = runnable.bind(response_format={"type": "json_object"})
         try:
             answer = runnable.invoke(prompt)
-        except APIError:
+        except OpenAIError:
             raise ShopPilotDomainError(ErrorCode.LLM_UNAVAILABLE, "Model request failed.") from None
+        except (json.JSONDecodeError, AttributeError, IndexError, TypeError):
+            # The SDK and LangChain can fail decoding a malformed 200 before returning a message.
+            raise ShopPilotDomainError(
+                ErrorCode.LLM_UNAVAILABLE, "Malformed model reply."
+            ) from None
         if not isinstance(answer, AIMessage) or answer.invalid_tool_calls:
             raise ShopPilotDomainError(ErrorCode.LLM_UNAVAILABLE, "Invalid assistant reply.")
         try:
