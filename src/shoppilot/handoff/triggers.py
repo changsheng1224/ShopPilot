@@ -8,6 +8,7 @@ from shoppilot.config import Settings
 from shoppilot.contracts.common import ReadModel
 from shoppilot.contracts.handoff import HandoffReasonCode
 from shoppilot.db.models import SupportSession
+from shoppilot.handoff.ownership import ensure_session
 
 _STRONG = ("12315", "消协", "投诉平台", "工商", "曝光", "起诉", "骗子", "黑店")
 _MILD = ("太差劲", "垃圾", "气死了", "敷衍")
@@ -58,6 +59,37 @@ def evaluate_handoff_trigger(
         )
     session.flush()
     return chosen
+
+
+def note_planning_outcome(
+    session: Session,
+    settings: Settings,
+    *,
+    session_id: str,
+    user_id: str,
+    clarified: bool,
+    progressed: bool,
+) -> HandoffTrigger | None:
+    """Count clarifications after planning. A real dispatch clears the streak."""
+    row = session.get(SupportSession, session_id)
+    if progressed:
+        if row is not None and row.consecutive_clarify_count:
+            row.consecutive_clarify_count = 0
+            session.flush()
+        return None
+    if not clarified or (row is not None and row.ownership_state != "AI_ACTIVE"):
+        return None
+    if row is None:
+        row = ensure_session(session, session_id, user_id)
+    row.consecutive_clarify_count += 1
+    session.flush()
+    if row.consecutive_clarify_count < settings.handoff_max_consecutive_clarifies:
+        return None
+    return HandoffTrigger(
+        reason_code="REPEATED_FAILURE",
+        policy_hits=("consecutive_clarify",),
+        pending_decision_summary="连续未能确认买家诉求，需要人工继续办理。",
+    )
 
 
 def _sentiment(row: SupportSession, settings: Settings, message: str) -> HandoffTrigger | None:

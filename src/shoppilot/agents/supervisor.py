@@ -76,6 +76,7 @@ from shoppilot.handoff.ownership import (
     ownership_snapshot,
     resolve_session,
 )
+from shoppilot.handoff.triggers import note_planning_outcome
 from shoppilot.llm.provider import DeferredChatModel
 from shoppilot.multimodal import VisionEvidenceParserProtocol
 from shoppilot.multimodal.parser import validate_image
@@ -954,7 +955,16 @@ class Supervisor:
             except ValueError:
                 plan = clarify
                 arranged = self._place(state, plan, session)
-        return SupervisorState(
+            trigger = note_planning_outcome(
+                session,
+                self.settings,
+                session_id=state["session_id"],
+                user_id=state["user_id"],
+                clarified=plan.action == "clarify",
+                progressed=bool(plan.subtasks),
+            )
+            session.commit()
+        result = SupervisorState(
             turn_plan=plan.model_dump(mode="json"),
             subtask_slots=cast(TaskMap, arranged.slots),
             subtask_outputs=cast(TaskMap, arranged.outputs),
@@ -968,6 +978,9 @@ class Supervisor:
             disambiguation=arranged.disambiguation,
             resume_prompt=arranged.notice,
         )
+        if trigger is not None:
+            result["handoff_request"] = trigger.model_dump(mode="json")
+        return result
 
     def _place(
         self, state: SupervisorState, plan: TaskDispatchPlan, session: Session
