@@ -729,7 +729,7 @@ def test_order_refusal_closes_task_and_invalid_revision_preserves_original_card(
     with site.open(RoutedFakeChatModel(scripts).for_role) as (supervisor, _):
         first = supervisor.turn(request("取消 pending"))
         revised = supervisor.turn(request("改为取消 delayed"))
-        assert "发货前操作" in revised["reply"] and "pending" in revised["reply"]
+        assert "新发起" in revised["reply"] and "pending" in revised["reply"]
         assert revised["subtask_slots"]["order"] == first["subtask_slots"]["order"]
         done = supervisor.turn(request("确认原卡 pending"))
         assert "订单已取消" in done["reply"] and done["session_write_count"] == 1

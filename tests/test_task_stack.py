@@ -299,6 +299,42 @@ def test_resume_rechecks_case_before_redisplay_on_version_change_or_quote_expiry
     )
 
 
+def test_early_after_sales_resume_only_refreshes_the_order_version(shop: Session) -> None:
+    original = TaskFrame(
+        frame_id="A",
+        domain="after_sales",
+        goal="售后",
+        binding=EntityBinding(order_id="earbuds-black", item_id="buds-line", order_version=1),
+        domain_state={
+            "fsm_state": "INIT",
+            "user_id": "buyer",
+            "session_id": "s",
+            "specialist_subtask_id": "A",
+            "order_hint": "earbuds-black",
+            "item_hint": "buds-line",
+        },
+    )
+    order = shop.get(Order, "earbuds-black")
+    assert order is not None
+    order.version = 2
+    shop.commit()
+    result = resume_frame(
+        suspended(original),
+        "A",
+        session=shop,
+        actor_user_id="buyer",
+        turn_index=4,
+        now=NOW + timedelta(minutes=2),
+        write_epoch=3,
+        write_events=[],
+        settings=SETTINGS,
+    )
+    target = result.stack.frames["A"]
+    assert target.domain_state["fsm_state"] == "INIT"
+    assert target.binding.order_version == 2
+    assert "confirmation_snapshot" not in target.domain_state
+
+
 def test_modifying_resumed_card_does_not_rewrite_suspended_snapshot(shop: Session) -> None:
     original = suspended(order_frame())
     checkpoint = original.model_dump_json()

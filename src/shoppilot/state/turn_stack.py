@@ -3,7 +3,7 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal
+from typing import Literal, cast
 
 from pydantic import JsonValue, ValidationError
 from sqlalchemy.orm import Session
@@ -258,6 +258,10 @@ def _activate(
             return stack, slot, output, False, None
     else:
         stack = _place(stack, slot, context)
+    frame = stack.frames.get(slot.subtask_id)
+    if frame is not None and frame.status == "active" and frame.reconfirm_required:
+        stack, waiting, output = _reconfirm(stack, slot, frame, context.turn_index)
+        return stack, waiting, output, False, None
     checked = _precheck(stack, slot, spec, context)
     placed = _limit_shop(checked.slot, context.entry)
     frame = stack.frames.get(placed.subtask_id)
@@ -340,10 +344,6 @@ def _resume(
         closed = close_frame(outcome.stack, slot.subtask_id, status="completed")
         done = slot.model_copy(update={"status": "completed"})
         return closed.stack, done, _text(done, "completed", _INVALID)
-    if frame.reconfirm_required and outcome.recheck_reason is None:
-        stack = _replace(outcome.stack, frame.model_copy(update={"reconfirm_required": False}))
-        waiting = slot.model_copy(update={"status": "awaiting_user"})
-        return stack, waiting, _text(waiting, "awaiting_user", f"{_RECONFIRM}\n{_card_text(slot)}")
     return outcome.stack, slot, None
 
 
@@ -402,11 +402,19 @@ def _needs_resolver(spec: SubtaskSpec, slot: SubtaskSlot, entry: EntryContext | 
     if spec.entity_clues is not None or _pending_card(slot) is not None:
         return True
     # An order page is itself the entity, even when the planner extracted no clues.
-    return entry is not None and entry.entry_type == "order"
+    if entry is not None and entry.entry_type == "order":
+        return True
+    # No clues must still reach the resolver. It defers when the message has no signal.
+    return not _has_binding(slot)
+
+
+def _has_binding(slot: SubtaskSlot) -> bool:
+    raw = slot.domain_state.get("active_binding")
+    return isinstance(raw, dict) and isinstance(raw.get("order_id"), str)
 
 
 def _scope(spec: SubtaskSpec) -> Literal["order", "item"]:
-    order_level = any(word in spec.goal for word in ("地址", "取消", "物流"))
+    order_level = any(word in spec.goal for word in ("地址", "改址", "取消", "物流"))
     if spec.domain == "after_sales" and not order_level:
         return "item"
     return "order"
@@ -482,7 +490,7 @@ def _options(slot: SubtaskSlot, card: DisambiguationCard, strict: bool) -> Subta
     for index, option in enumerate(card.options, start=1):
         lines.append(
             f"{index}. {option.order_id} {option.product_name} "
-            f"{option.specs_summary} {option.paid_cents}"
+            f"{option.specs_summary} {_yuan(option.paid_cents)}"
         )
     return SubtaskOutput(
         subtask_id=slot.subtask_id,
@@ -504,18 +512,86 @@ def _text(slot: SubtaskSlot, status: SubtaskStatus, message: str) -> SubtaskOutp
     )
 
 
-def _card_text(slot: SubtaskSlot) -> str:
-    raw = slot.domain_state.get("order_card")
+def _yuan(cents: int) -> str:
+    return f"{cents // 100}.{cents % 100:02d} 元"
+
+
+def _reconfirm(
+    stack: TaskStack, slot: SubtaskSlot, frame: TaskFrame, turn_index: int
+) -> tuple[TaskStack, SubtaskSlot, SubtaskOutput]:
+    domain = dict(frame.domain_state)
+    text, amounts, facts = _reconfirm_body(domain, turn_index)
+    message = f"{_RECONFIRM}\n{text}".strip()
+    waiting = slot.model_copy(update={"status": "awaiting_user", "domain_state": domain})
+    shown = frame.model_copy(update={"reconfirm_required": False, "domain_state": domain})
+    return (
+        _replace(stack, shown),
+        waiting,
+        SubtaskOutput(
+            subtask_id=waiting.subtask_id,
+            domain=waiting.domain,
+            status="awaiting_user",
+            draft_message=message,
+            user_action_needed=message,
+            allowed_amounts_cents=tuple(amounts),
+            structured_facts=facts,
+        ),
+    )
+
+
+def _reconfirm_body(
+    domain: dict[str, JsonValue], turn_index: int
+) -> tuple[str, list[int], dict[str, JsonValue]]:
+    raw = domain.get("order_card")
     if isinstance(raw, dict):
         try:
             from shoppilot.agents.order_agent import OrderCard
 
-            return OrderCard.model_validate(raw).message()
+            card = OrderCard.model_validate(raw).model_copy(update={"shown_turn": turn_index})
         except ValidationError:
-            return ""
-    if slot.domain_state.get("confirmation_snapshot") is not None:
-        return "请重新确认此前的售后申请。"
-    return ""
+            return "", [], {}
+        wire = card.model_dump(mode="json")
+        domain["order_card"] = wire
+        return card.message(), [], {"order_card": wire}
+    snapshot = domain.get("confirmation_snapshot")
+    if isinstance(snapshot, dict):
+        return _after_sales_card(domain, snapshot)
+    return "", [], {}
+
+
+def _after_sales_card(
+    domain: dict[str, JsonValue], snapshot: dict[str, JsonValue]
+) -> tuple[str, list[int], dict[str, JsonValue]]:
+    from shoppilot.contracts.fsm import ConfirmationSnapshot
+    from shoppilot.contracts.policy import RefundQuote
+    from shoppilot.graphs.nodes import _card
+    from shoppilot.graphs.state import AfterSalesState
+
+    card = ConfirmationSnapshot.model_validate(snapshot)
+    quote = domain.get("refund_quote")
+    if isinstance(quote, dict):
+        try:
+            RefundQuote.model_validate(quote)
+        except ValidationError:
+            quote = None
+    else:
+        quote = None
+    text = _card(card, cast(AfterSalesState, domain))
+    amounts = [
+        cents for cents in (card.refund_cents, card.shipping_refund_cents) if isinstance(cents, int)
+    ]
+    facts: dict[str, JsonValue] = {
+        "fsm_state": domain.get("fsm_state")
+        if isinstance(domain.get("fsm_state"), str)
+        else "AWAITING_USER_CONFIRM",
+        "confirmation_snapshot": card.model_dump(mode="json"),
+    }
+    intent = domain.get("intent")
+    if isinstance(intent, str):
+        facts["intent"] = intent
+    if isinstance(quote, dict):
+        facts["refund_quote"] = quote
+    return text, amounts, facts
 
 
 def _project(slot: SubtaskSlot, frame: TaskFrame) -> SubtaskSlot:

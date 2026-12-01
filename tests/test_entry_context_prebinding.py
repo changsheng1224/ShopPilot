@@ -381,6 +381,46 @@ def test_a_later_owned_order_entry_suspends_the_open_frame(site: Site) -> None:
             assert order is not None and order.version == 1
 
 
+def test_stored_order_entry_does_not_force_a_choice_for_another_order(site: Site) -> None:
+    scripts: Routes = {
+        "planner": [
+            step("dispatch", task("after_sales", "after_sales", "退货")),
+            step("interrupt_push", task("track", "order", "查物流")),
+        ],
+        "after_sales": refund_script(),
+        "order": [tool("get_shipment_tracking", order_id="transit-bank"), ScriptedStep()],
+    }
+    with site.open(RoutedFakeChatModel(scripts).for_role) as (supervisor, _engine):
+        supervisor.turn(request("我要退货", {"entry_type": "order", "order_id": "earbuds-black"}))
+        tracked = supervisor.turn(request("先查一下订单 transit-bank 的物流"))
+        assert "请选择要办理的订单" not in tracked["reply"]
+        assert "转运中心" in tracked["reply"]
+        assert tracked["frames"]["after_sales"]["status"] == "suspended"
+        assert record(record(tracked["frames"]["track"])["binding"])["order_id"] == "transit-bank"
+
+
+def test_repeated_order_entry_does_not_redirect_the_active_frame(site: Site) -> None:
+    scripts: Routes = {
+        "planner": [
+            step("dispatch", task("address", "order", "改地址", explicit_order_id="pending-kit")),
+            step("continue", task("address", "order", "改地址")),
+        ],
+        "order": [
+            tool("update_shipping_address", order_id="pending-kit", new_address="乙路9号"),
+            ScriptedStep(structured={"action": "confirm"}),
+        ],
+    }
+    entry = {"entry_type": "order", "order_id": "earbuds-black"}
+    with site.open(RoutedFakeChatModel(scripts).for_role) as (supervisor, engine):
+        supervisor.turn(request("把 pending-kit 的收货地址改一下", entry))
+        done = supervisor.turn(request("确认", entry))
+        assert "entry-earbuds-black" not in done["frames"]
+        assert done["session_write_count"] == 1
+        with Session(engine) as session:
+            order = session.get(Order, "pending-kit")
+            assert order is not None and order.shipping_address == "乙路9号"
+
+
 def test_foreign_entry_is_rejected_before_the_model_and_checkpoint(
     site: Site, tmp_path: Path
 ) -> None:

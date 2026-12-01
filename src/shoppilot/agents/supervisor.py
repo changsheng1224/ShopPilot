@@ -43,11 +43,11 @@ from shoppilot.contracts.multi_agent import (
     TaskDispatchPlan,
 )
 from shoppilot.contracts.multimodal import ImageAttachment, VisualEvidence
-from shoppilot.contracts.task_stack import EntityClues, EntryContext
+from shoppilot.contracts.task_stack import EntityClues, EntryContext, TaskFrame
 from shoppilot.contracts.tool_scope import DOMAIN_ALLOWED_TOOLS
 from shoppilot.contracts.tools import ToolResult
 from shoppilot.graphs.checkpointer import session_turn_lock
-from shoppilot.graphs.entry_guard import entry_for_turn
+from shoppilot.graphs.entry_guard import entry_for_turn, explicit_order_switch
 from shoppilot.graphs.legacy_checkpoint import LegacyTurn, read_legacy_turn
 from shoppilot.guardrails.audit import record_guardrail_audit
 from shoppilot.guardrails.input_guard import InputGuard, wrap_untrusted_text
@@ -103,6 +103,7 @@ class TurnInput(TypedDict):
     turn_index: int
     attachments: list[Wire]
     entry_context: Wire | None
+    explicit_entry: Wire | None
 
 
 class SupervisorState(TypedDict, total=False):
@@ -136,6 +137,7 @@ class SupervisorState(TypedDict, total=False):
     resume_prompt: str
     disambiguation: Wire | None
     entry_context: Wire | None
+    explicit_entry: Wire | None
 
 
 class WorkerInput(TypedDict):
@@ -350,9 +352,74 @@ def _entry_facts(spec: SubtaskSpec, entry: EntryContext) -> SubtaskSpec:
     return spec.model_copy(update={"shared_facts": facts})
 
 
-def _redirect_entry(state: SupervisorState, plan: TaskDispatchPlan) -> TaskDispatchPlan:
-    """A later order page naming another owned order pushes a new frame."""
+_PLAN_SYSTEM = (
+    "拆解为 sales 导购、order 履约、after_sales 售后或 dispute 争议。"
+    "只传本域需要的线索。续办沿用事项 ID，新事项使用新 ID。含糊时澄清。"
+    "继续当前事项用 continue，插话新事项用 interrupt_push，"
+    "切回挂起事项用 resume_frame，结束事项用 close_frame。"
+    "挂起帧的 status 为 suspended。切回挂起帧必须使用 resume_frame，禁止对挂起帧使用 continue。"
+    "completed、escalated、abandoned 表示事项已关闭，禁止复用其 ID。"
+    "仅查询已结案或已升级的售后进度可沿用其 ID。新的业务使用新 ID。"
+    "多张确认卡无法区分时先澄清。只有买家明确放弃才关闭其事项。"
+    "entity_clues 只从买家本轮原文提取：明确订单号写入 explicit_order_id，"
+    "子项写入 explicit_item_id，商品、规格、价格、状态和时间分别写入对应字段。"
+    "没有的线索留空。不要把会话入口里的订单号写成买家没有提及的 explicit_order_id。"
+)
+_RESUME_PREFIX = "是否继续办理此前挂起的"
+
+
+def _planner_messages(stack: TaskStack, state: SupervisorState) -> list[tuple[str, str]]:
     entry = _entry_model(state)
+    payload = {
+        "frames": [_frame_view(frame) for frame in stack.frames.values()],
+        "active_frame_id": stack.active_frame_id,
+        "frame_stack": list(stack.frame_stack),
+        "entry_context": entry.model_dump(mode="json", exclude_none=True) if entry else None,
+        "最近对话": state.get("messages", [])[-6:],
+        "本轮图片类型": [image["kind"] for image in state["visual_evidences"]],
+    }
+    return [
+        ("system", _PLAN_SYSTEM),
+        ("user", wrap_untrusted_text("tool_fact", json.dumps(payload, ensure_ascii=False))),
+        ("user", wrap_untrusted_text("buyer_message", state["user_message"])),
+    ]
+
+
+def _frame_view(frame: TaskFrame) -> dict[str, JsonValue]:
+    view: dict[str, JsonValue] = {
+        "frame_id": frame.frame_id,
+        "domain": frame.domain,
+        "goal": frame.goal,
+        "status": frame.status,
+        "pending_disambiguation": frame.domain_state.get("pending_disambiguation") is True,
+    }
+    if frame.binding.order_id is not None:
+        view["order_id"] = frame.binding.order_id
+    if frame.binding.item_id is not None:
+        view["item_id"] = frame.binding.item_id
+    return view
+
+
+def _split_resume(notice: str, prompt: str) -> tuple[str, str]:
+    if notice.startswith(_RESUME_PREFIX):
+        if prompt and prompt != notice:
+            return "", f"{notice}\n{prompt}"
+        return "", notice or prompt
+    if prompt and prompt in notice:
+        kept = "\n".join(line for line in notice.split("\n") if line != prompt).strip()
+        return kept, prompt
+    return notice, prompt
+
+
+def _explicit_entry(state: SupervisorState) -> EntryContext | None:
+    raw = state.get("explicit_entry")
+    return EntryContext.model_validate(raw) if raw else None
+
+
+def _redirect_entry(state: SupervisorState, plan: TaskDispatchPlan) -> TaskDispatchPlan:
+    """Only an order page opened on this request can push aside the active frame."""
+    entry = _explicit_entry(state)
+    inherited = _entry_model(state)
     current = _active_order(state)
     spec = plan.subtasks[0] if len(plan.subtasks) == 1 else None
     if (
@@ -365,7 +432,7 @@ def _redirect_entry(state: SupervisorState, plan: TaskDispatchPlan) -> TaskDispa
         or current is None
         or current == entry.order_id
     ):
-        return _annotate_entry(plan, entry)
+        return _annotate_entry(plan, inherited)
     slots = state.get("subtask_slots", {})
     new_id = spec.subtask_id
     if new_id in slots:
@@ -379,7 +446,7 @@ def _redirect_entry(state: SupervisorState, plan: TaskDispatchPlan) -> TaskDispa
         action="interrupt_push",
         subtasks=(spec.model_copy(update={"subtask_id": new_id, "entity_clues": clues}),),
     )
-    return _annotate_entry(switched, entry)
+    return _annotate_entry(switched, inherited)
 
 
 class Supervisor:
@@ -457,16 +524,17 @@ class Supervisor:
                     raise ShopPilotDomainError(ErrorCode.NOT_FOUND, "未找到会话。")
             else:
                 config["metadata"] = {"initial_buyer": request.user_id}
+            saved_entry = previous.values.get("entry_context")
             with self.sessions() as session:
-                accepted = entry_for_turn(
-                    session, request, previous.values.get("entry_context")
-                )
+                accepted = entry_for_turn(session, request, saved_entry)
             if "turn_plan" not in previous.values:
                 legacy = read_legacy_turn(self.saver, config, request.user_id, request.session_id)
                 if legacy:
                     self._import_turn(config, legacy)
                     previous = self.graph.get_state(config)
             entry_wire = accepted.model_dump(mode="json") if accepted is not None else None
+            switch = explicit_order_switch(request.entry_context, accepted, saved_entry)
+            explicit_wire = switch.model_dump(mode="json") if switch is not None else None
             incoming = (
                 None
                 if previous.next
@@ -477,6 +545,7 @@ class Supervisor:
                     turn_index=previous.values.get("turn_index", 0) + 1,
                     attachments=self._validated_attachments(request),
                     entry_context=entry_wire,
+                    explicit_entry=explicit_wire,
                 )
             )
             prior = cast(SupervisorState, previous.values)
@@ -616,44 +685,12 @@ class Supervisor:
 
     def _plan(self, state: SupervisorState) -> SupervisorState:
         slots = state.get("subtask_slots", {})
-        summary = [
-            {k: slot.get(k) for k in ("subtask_id", "domain", "goal", "status", "order_id")}
-            for slot in slots.values()
-        ]
         try:
             reply = (
                 self.models("planner")
                 .bind_tools(())
                 .invoke(
-                    [
-                        (
-                            "system",
-                            "拆解为 sales 导购、order 履约、after_sales 售后或 dispute 争议。"
-                            "只传本域需要的线索。续办沿用事项 ID，新事项使用新 ID。含糊时澄清。"
-                            "继续当前事项用 continue，插话新事项用 interrupt_push，"
-                            "切回挂起事项用 resume_frame，结束事项用 close_frame。"
-                            "completed、escalated、abandoned 表示事项已关闭，禁止复用其 ID。"
-                            "仅查询已结案或已升级的售后进度可沿用其 ID。新的业务使用新 ID。"
-                            "多张确认卡无法区分时先澄清。只有买家明确放弃才关闭其事项。",
-                        ),
-                        (
-                            "user",
-                            wrap_untrusted_text(
-                                "tool_fact",
-                                json.dumps(
-                                    {
-                                        "事项": summary,
-                                        "最近对话": state.get("messages", [])[-6:],
-                                        "本轮图片类型": [
-                                            i["kind"] for i in state["visual_evidences"]
-                                        ],
-                                    },
-                                    ensure_ascii=False,
-                                ),
-                            ),
-                        ),
-                        ("user", wrap_untrusted_text("buyer_message", state["user_message"])),
-                    ],
+                    _planner_messages(self._loaded_stack(state), state),
                     response_schema=TaskDispatchPlan,
                 )
             )
@@ -913,9 +950,7 @@ class Supervisor:
             [s.subtask_id for s in plan.subtasks] + list(plan.abandoned_subtask_ids) if plan else []
         )
         stack, prompt = absorb_completed(self._loaded_stack(state), state.get("subtask_slots", {}))
-        notice = state["notice"]
-        if prompt and prompt not in notice:
-            notice = f"{notice}\n{prompt}".strip()
+        notice, closing = _split_resume(state["notice"], prompt)
         outputs = [SubtaskOutput.model_validate(state["subtask_outputs"][key]) for key in ids]
         strict = state["output_strict_mode"] or any(
             o.structured_facts.get("injection_risk") in ("medium", "high")
@@ -926,6 +961,7 @@ class Supervisor:
             reply, decisions, sections = self.aggregator.render(
                 outputs,
                 notice=notice,
+                closing=closing,
                 strict=strict,
                 templates_only=get_runtime(ExecutionContext).context["recovering_write"]
                 or plan is None,
@@ -964,5 +1000,5 @@ class Supervisor:
             active_frame_id=stack.active_frame_id,
             frame_stack=list(stack.frame_stack),
             co_active_frame_ids=list(stack.co_active_frame_ids),
-            resume_prompt=prompt,
+            resume_prompt=closing,
         )

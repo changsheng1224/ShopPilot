@@ -184,6 +184,27 @@ def test_unique_color_exact_id_and_entry_bind_without_picking_the_newest_order(
     assert isinstance(entered, BoundResolution)
     assert entered.binding.binding_source == "entry_context"
     assert entered.binding.order_id == "earbuds-black"
+    named_over_entry = _resolve(
+        context.session,
+        moment,
+        "先查一下订单 transit-bank 的物流",
+        entry={"entry_type": "order", "order_id": "earbuds-black"},
+        scope="order",
+        domain="order",
+    )
+    assert isinstance(named_over_entry, BoundResolution)
+    assert named_over_entry.binding.order_id == "transit-bank"
+    filtered = _resolve(
+        context.session,
+        moment,
+        "查充电宝物流",
+        entry={"entry_type": "order", "order_id": "earbuds-black"},
+        clues={"product_keyword": "充电宝"},
+        scope="order",
+        domain="order",
+    )
+    assert isinstance(filtered, AmbiguousResolution)
+    assert {option.order_id for option in filtered.card.options} == {"transit-bank", "pending-kit"}
 
 
 def test_foreign_order_and_missing_reference_do_not_guess_or_leak(

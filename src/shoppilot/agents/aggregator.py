@@ -63,6 +63,7 @@ class ResponseAggregator:
         outputs: Sequence[SubtaskOutput],
         *,
         notice: str,
+        closing: str = "",
         strict: bool,
         templates_only: bool,
         session: Session,
@@ -110,6 +111,8 @@ class ResponseAggregator:
             section = checked(body, facts, _RETRY)
             reviewed[output.subtask_id] = section
             blocks.append(title + section)
+        if closing:
+            blocks.append(checked(closing, neutral, _CLARIFY))
         if len(outputs) > 1:
             intro = self.guard.check_template(
                 "各项办理进展如下。", neutral, audit_session=session, session_id=session_id

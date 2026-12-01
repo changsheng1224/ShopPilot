@@ -286,7 +286,7 @@ def test_nested_interrupts_prompt_each_suspended_goal(world: World) -> None:
         post("把订单 pending-kit 的地址改成乙路9号")
         tracked = post("先查一下订单 transit-bank 的物流")
         stopped = post("不用改地址了")
-    assert "是否继续办理此前挂起的【改地址】" in tracked.reply
+    assert tracked.reply.index("转运中心") < tracked.reply.index("是否继续办理此前挂起的【改地址】")
     assert "是否继续办理此前挂起的【耳机退货】" in stopped.reply
     assert cases(engine) == []
     assert orders(engine) == before
@@ -356,6 +356,8 @@ def test_headphone_choice_refunds_only_the_selected_older_line(world: World) -> 
             "headset-white",
             "earbuds-black",
         ]
+        assert "299.00 元" in card.reply and "129.00 元" in card.reply
+        assert "29900" not in card.reply and "12900" not in card.reply
         assert cases(engine) == []
         post("2")
         post("确认")
@@ -479,7 +481,20 @@ def test_expired_quote_recomputes_instead_of_writing(world: World) -> None:
         ],
         ("after_sales", "refund"): [
             *refund_script("earbuds-black", "buds-line"),
-            *refund_script("earbuds-black", "buds-line"),
+            ScriptedStep(structured={}),
+            tool(
+                "check_after_sales_eligibility",
+                order_id="earbuds-black",
+                item_id="buds-line",
+                action_type="RETURN_REFUND",
+                reason_code="QUALITY_DEFECT",
+            ),
+            tool(
+                "calculate_refund_quote",
+                order_id="earbuds-black",
+                item_ids=["buds-line"],
+                reason_code="QUALITY_DEFECT",
+            ),
         ],
         ("order", "track"): track_script("transit-bank"),
     }
@@ -488,7 +503,8 @@ def test_expired_quote_recomputes_instead_of_writing(world: World) -> None:
         post("先查一下订单 transit-bank 的物流")
         clock[0] = when + timedelta(seconds=1801)
         resumed = post("继续办理刚才挂起的退货")
-    assert "请核对售后原因" in resumed.reply
+    assert "请确认" in resumed.reply
+    assert "请核对售后原因" not in resumed.reply
     assert cases(engine) == []
     assert orders(engine) == before
 

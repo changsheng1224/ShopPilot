@@ -130,6 +130,10 @@ class EntityResolver:
         if foreign:
             return UnresolvedResolution(message=VERIFY_ORDER)
         if owned:
+            # Several bare ids and no planner clues belong to the specialist, as in one
+            # buyer sentence that names a different order for each domain.
+            if len(owned) >= 2 and request.clues is None and request.raw_clues is None:
+                return UnresolvedResolution(message=DEFER_TO_DOMAIN, defer=True)
             return self._from_named(request, clues, owned)
         reused = self._reuse_frame(request, clues)
         if reused is not None:
@@ -306,11 +310,21 @@ def _entry_order(entry: EntryContext | None, order_id: str) -> bool:
 
 def _mentioned_ids(request: ResolveRequest, clues: EntityClues) -> list[str]:
     found = list(dict.fromkeys(_TOKEN.findall(request.message)))
+    explicit = clues.explicit_order_id
+    if explicit and explicit in request.message and explicit not in found:
+        found.append(explicit)
+    # The stored order page is only a fallback. Another id or a filter is the buyer's clue.
+    if found or _has_filter(clues):
+        return found
     entry = request.entry
-    if entry and entry.entry_type == "order" and entry.order_id not in found:
-        found.append(entry.order_id)
-    if clues.explicit_order_id and clues.explicit_order_id not in found:
-        found.append(clues.explicit_order_id)
+    entry_id = entry.order_id if entry is not None and entry.entry_type == "order" else None
+    binding = request.current_binding
+    # Do not let a stored page replace the order this frame is already handling.
+    if binding is not None and binding.order_id and binding.order_id != entry_id:
+        return found
+    fallback = entry_id or explicit
+    if fallback and fallback not in found:
+        found.append(fallback)
     return found
 
 
