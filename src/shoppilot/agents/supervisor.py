@@ -43,6 +43,7 @@ from shoppilot.contracts.multi_agent import (
     TaskDispatchPlan,
 )
 from shoppilot.contracts.multimodal import ImageAttachment, VisualEvidence
+from shoppilot.contracts.task_stack import EntryContext
 from shoppilot.contracts.tool_scope import DOMAIN_ALLOWED_TOOLS
 from shoppilot.contracts.tools import ToolResult
 from shoppilot.graphs.checkpointer import session_turn_lock
@@ -54,6 +55,16 @@ from shoppilot.llm.provider import DeferredChatModel
 from shoppilot.multimodal import VisionEvidenceParserProtocol
 from shoppilot.multimodal.parser import validate_image
 from shoppilot.services.queries_orders import get_user
+from shoppilot.state import (
+    Arrangement,
+    TaskStack,
+    absorb_completed,
+    active_ids,
+    arrange_turn,
+    load_stack,
+    read_events,
+    stack_payload,
+)
 from shoppilot.tools import ToolContext
 
 type Wire = dict[str, JsonValue]
@@ -69,6 +80,22 @@ def _turn_outputs[T](previous: dict[str, T], changes: dict[str, T]) -> dict[str,
     return previous | changes if changes else {}
 
 
+def _entry_wire(request: ChatRequest) -> Wire | None:
+    entry = request.entry_context
+    return entry.model_dump(mode="json") if entry is not None else None
+
+
+def _retain_slot(before: SubtaskSlot, slot: SubtaskSlot) -> SubtaskSlot:
+    saved = before.domain_state.get("active_binding")
+    if not isinstance(saved, dict) or "active_binding" in slot.domain_state:
+        return slot
+    return slot.model_copy(update={"domain_state": {**slot.domain_state, "active_binding": saved}})
+
+
+def _retain_binding(before: SubtaskSlot, result: SpecialistResult) -> SpecialistResult:
+    return SpecialistResult(_retain_slot(before, result.slot), result.output)
+
+
 class ExecutionContext(TypedDict):
     recovering_write: bool
 
@@ -79,6 +106,7 @@ class TurnInput(TypedDict):
     user_message: str
     turn_index: int
     attachments: list[Wire]
+    entry_context: Wire | None
 
 
 class SupervisorState(TypedDict, total=False):
@@ -104,6 +132,14 @@ class SupervisorState(TypedDict, total=False):
     batch: list[str]
     notice: str
     invalid_attachment: bool
+    frames: TaskMap
+    active_frame_id: str | None
+    frame_stack: list[str]
+    co_active_frame_ids: list[str]
+    write_events: list[list[int | str]]
+    resume_prompt: str
+    disambiguation: Wire | None
+    entry_context: Wire | None
 
 
 class WorkerInput(TypedDict):
@@ -251,6 +287,34 @@ def _public_output(output: SubtaskOutput, text: str, slot: SubtaskSlot) -> Wire:
     ).model_dump(mode="json")
 
 
+def _restore_unshown_reconfirm(
+    stack: TaskStack, outputs: list[SubtaskOutput], shown: dict[str, str]
+) -> TaskStack:
+    """Keep the reconfirm flag when the guarded reply did not display the card."""
+    for output in outputs:
+        if not output.draft_message.startswith("请重新确认这项办理"):
+            continue
+        if "请重新确认这项办理" in shown.get(output.subtask_id, ""):
+            continue
+        frame = stack.frames.get(output.subtask_id)
+        if frame is None:
+            continue
+        stack = stack.model_copy(
+            update={
+                "frames": {
+                    **stack.frames,
+                    frame.frame_id: frame.model_copy(update={"reconfirm_required": True}),
+                }
+            }
+        )
+    return stack
+
+
+def _entry_model(state: SupervisorState) -> EntryContext | None:
+    raw = state.get("entry_context")
+    return EntryContext.model_validate(raw) if raw else None
+
+
 class Supervisor:
     def __init__(
         self,
@@ -340,6 +404,7 @@ class Supervisor:
                     user_message=request.message,
                     turn_index=previous.values.get("turn_index", 0) + 1,
                     attachments=self._validated_attachments(request),
+                    entry_context=_entry_wire(request),
                 )
             )
             prior = cast(SupervisorState, previous.values)
@@ -466,6 +531,8 @@ class Supervisor:
             reply="",
             output_strict_mode=risk != "none",
             visual_evidences=[i.model_dump(mode="json") for i in images],
+            resume_prompt="",
+            disambiguation=None,
             turn_trace=SupervisorTurnTrace(
                 turn_index=state["turn_index"], guardrail_events=(gate.decision,)
             ).model_dump(mode="json"),
@@ -491,6 +558,8 @@ class Supervisor:
                             "system",
                             "拆解为 sales 导购、order 履约、after_sales 售后或 dispute 争议。"
                             "只传本域需要的线索。续办沿用事项 ID，新事项使用新 ID。含糊时澄清。"
+                            "继续当前事项用 continue，插话新事项用 interrupt_push，"
+                            "切回挂起事项用 resume_frame，结束事项用 close_frame。"
                             "completed、escalated、abandoned 表示事项已关闭，禁止复用其 ID。"
                             "仅查询已结案或已升级的售后进度可沿用其 ID。新的业务使用新 ID。"
                             "多张确认卡无法区分时先澄清。只有买家明确放弃才关闭其事项。",
@@ -537,40 +606,63 @@ class Supervisor:
             plan = TaskDispatchPlan(
                 action="clarify", clarification_question="请说明您想继续办理哪一项业务。"
             )
-        updated: TaskMap = {}
-        outputs: TaskMap = {}
-        for key in plan.abandoned_subtask_ids:
-            closed = SubtaskSlot.model_validate(slots[key]).model_copy(
-                update={"status": "abandoned", "domain_state": {}}
-            )
-            result = SubtaskOutput(
-                subtask_id=key,
-                domain=closed.domain,
-                status="abandoned",
-                draft_message="已停止办理这项请求。",
-            )
-            updated[key], outputs[key] = (
-                closed.model_dump(mode="json"),
-                result.model_dump(mode="json"),
-            )
-        for spec in plan.subtasks:
-            previous = slots.get(spec.subtask_id)
-            slot_data = (
-                SubtaskSlot.model_validate(previous)
-                if previous
-                else SubtaskSlot(
-                    subtask_id=spec.subtask_id, domain=spec.domain, goal=spec.goal, status="active"
-                )
-            )
-            updated[spec.subtask_id] = slot_data.model_copy(
-                update={"goal": spec.goal, "status": "active"}
-            ).model_dump(mode="json")
+        return self._arranged(state, plan)
+
+    def _loaded_stack(self, state: SupervisorState) -> TaskStack:
+        return load_stack(
+            state.get("frames"),
+            active_frame_id=state.get("active_frame_id"),
+            frame_stack=state.get("frame_stack"),
+            co_active_frame_ids=state.get("co_active_frame_ids"),
+            slots=state.get("subtask_slots", {}),
+            now=self.clock(),
+            turn_index=state["turn_index"],
+            write_epoch=state.get("session_write_count", 0),
+            max_open_frames=self.settings.max_open_task_frames,
+        )
+
+    def _arranged(self, state: SupervisorState, plan: TaskDispatchPlan) -> SupervisorState:
+        clarify = TaskDispatchPlan(
+            action="clarify", clarification_question="请说明您想继续办理哪一项业务。"
+        )
+        with self.sessions() as session:
+            try:
+                arranged = self._place(state, plan, session)
+            except ValueError:
+                plan = clarify
+                arranged = self._place(state, plan, session)
         return SupervisorState(
             turn_plan=plan.model_dump(mode="json"),
-            subtask_slots=updated,
-            subtask_outputs=outputs,
-            notice=plan.clarification_question or "",
-            remaining=[s.subtask_id for s in plan.subtasks],
+            subtask_slots=cast(TaskMap, arranged.slots),
+            subtask_outputs=cast(TaskMap, arranged.outputs),
+            notice=arranged.notice or plan.clarification_question or "",
+            remaining=arranged.remaining,
+            frames=cast(TaskMap, stack_payload(arranged.stack)["frames"]),
+            active_frame_id=arranged.stack.active_frame_id,
+            frame_stack=list(arranged.stack.frame_stack),
+            co_active_frame_ids=list(arranged.stack.co_active_frame_ids),
+            output_strict_mode=state["output_strict_mode"] or arranged.strict,
+            disambiguation=arranged.disambiguation,
+            resume_prompt=arranged.notice,
+        )
+
+    def _place(
+        self, state: SupervisorState, plan: TaskDispatchPlan, session: Session
+    ) -> Arrangement:
+        return arrange_turn(
+            plan,
+            state.get("subtask_slots", {}),
+            self._loaded_stack(state),
+            message=state["user_message"],
+            user_id=state["user_id"],
+            turn_index=state["turn_index"],
+            write_epoch=state.get("session_write_count", 0),
+            write_events=read_events(state.get("write_events")),
+            now=self.clock(),
+            settings=self.settings,
+            session=session,
+            policy=self.policy,
+            entry=_entry_model(state),
         )
 
     def _schedule(self, state: SupervisorState) -> SupervisorState:
@@ -604,7 +696,7 @@ class Supervisor:
                 allowed_tools=names,
                 session_write_count=quota,
                 injection_risk=risk,
-            )
+            ).framed()
         else:
             guard = ToolGuardContext(
                 slot=slot,
@@ -614,7 +706,7 @@ class Supervisor:
                 session_write_count=quota,
                 injection_risk=risk,
                 fsm_state="INIT",
-            )
+            ).framed()
         return DomainToolRunner(
             context, guard, self.settings, budget=self.settings.max_tool_steps_per_turn
         )
@@ -645,11 +737,11 @@ class Supervisor:
                 raise ShopPilotDomainError(
                     ErrorCode.LLM_UNAVAILABLE, "售后模型暂时不可用。"
                 ) from exc
-        update = (
-            SupervisorState(subtask_slots={slot.subtask_id: result.model_dump(mode="json")})
-            if isinstance(result, SubtaskSlot)
-            else _publish(result)
-        )
+        if isinstance(result, SubtaskSlot):
+            kept = _retain_slot(slot, result)
+            update = SupervisorState(subtask_slots={slot.subtask_id: kept.model_dump(mode="json")})
+        else:
+            update = _publish(_retain_binding(slot, result))
         update["remaining"] = []
         return update
 
@@ -691,7 +783,7 @@ class Supervisor:
                         draft_message="该事项暂时无法完成，请稍后重试。",
                     ),
                 )
-        update = _publish(result)
+        update = _publish(_retain_binding(slot, result))
         update["worker_calls"] = {spec.subtask_id: [r.model_dump(mode="json") for r in tools.calls]}
         return update
 
@@ -727,9 +819,19 @@ class Supervisor:
                     *(r.model_dump(mode="json") for r in tools.calls),
                 ]
             }
-        if result.output and result.output.mutation_receipt and result.output.mutation_receipt.ok:
+        receipt = result.output.mutation_receipt if result.output else None
+        if receipt is not None and receipt.ok:
             # Even a replay is the first settlement in this parent checkpoint lineage.
-            update["session_write_count"] = state["session_write_count"] + 1
+            count = state["session_write_count"] + 1
+            update["session_write_count"] = count
+            if slot.order_id is not None:
+                events: list[list[int | str]] = [
+                    [epoch, order_id] for epoch, order_id in read_events(state.get("write_events"))
+                ]
+                recorded: list[int | str] = [count, slot.order_id]
+                if recorded not in events:
+                    events.append(recorded)
+                update["write_events"] = events
         return update
 
     def _aggregate(self, state: SupervisorState) -> SupervisorState:
@@ -738,6 +840,10 @@ class Supervisor:
         ids = (
             [s.subtask_id for s in plan.subtasks] + list(plan.abandoned_subtask_ids) if plan else []
         )
+        stack, prompt = absorb_completed(self._loaded_stack(state), state.get("subtask_slots", {}))
+        notice = state["notice"]
+        if prompt and prompt not in notice:
+            notice = f"{notice}\n{prompt}".strip()
         outputs = [SubtaskOutput.model_validate(state["subtask_outputs"][key]) for key in ids]
         strict = state["output_strict_mode"] or any(
             o.structured_facts.get("injection_risk") in ("medium", "high")
@@ -747,13 +853,14 @@ class Supervisor:
         with self.sessions() as session:
             reply, decisions, sections = self.aggregator.render(
                 outputs,
-                notice=state["notice"],
+                notice=notice,
                 strict=strict,
                 templates_only=get_runtime(ExecutionContext).context["recovering_write"]
                 or plan is None,
                 session=session,
                 session_id=state["session_id"],
             )
+        stack = _restore_unshown_reconfirm(stack, outputs, sections)
         trace = SupervisorTurnTrace.model_validate(state["turn_trace"])
         traces = tuple(_specialist_trace(state, o) for o in outputs)
         final = SupervisorTurnTrace(
@@ -780,7 +887,10 @@ class Supervisor:
             messages=history,
             worker_calls={},
             output_strict_mode=strict,
-            active_subtask_ids=[
-                k for k, v in state.get("subtask_slots", {}).items() if _available(v)
-            ],
+            active_subtask_ids=active_ids(stack),
+            frames=cast(TaskMap, stack_payload(stack)["frames"]),
+            active_frame_id=stack.active_frame_id,
+            frame_stack=list(stack.frame_stack),
+            co_active_frame_ids=list(stack.co_active_frame_ids),
+            resume_prompt=prompt,
         )

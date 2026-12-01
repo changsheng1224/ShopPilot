@@ -28,7 +28,15 @@ class SubtaskSpec(ReadModel):
 
 
 class TaskDispatchPlan(ReadModel):
-    action: Literal["clarify", "dispatch", "abandon_subtask"]
+    action: Literal[
+        "clarify",
+        "dispatch",
+        "continue",
+        "interrupt_push",
+        "resume_frame",
+        "abandon_subtask",
+        "close_frame",
+    ]
     clarification_question: Identifier | None = None
     subtasks: tuple[SubtaskSpec, ...] = ()
     abandoned_subtask_ids: tuple[Identifier, ...] = ()
@@ -43,12 +51,15 @@ class TaskDispatchPlan(ReadModel):
             or set(ids).intersection(closed)
         ):
             raise ValueError("Each task has one disposition in a plan.")
+        question = self.clarification_question
         if self.action == "clarify":
-            valid = self.clarification_question is not None and not ids and not closed
-        elif self.action == "dispatch":
-            valid = bool(ids) and not closed and self.clarification_question is None
+            valid = question is not None and not ids and not closed
+        elif self.action in ("dispatch", "continue"):
+            valid = bool(ids) and not closed and question is None
+        elif self.action in ("interrupt_push", "resume_frame"):
+            valid = len(ids) == 1 and not closed and question is None
         else:
-            valid = bool(closed) and self.clarification_question is None
+            valid = bool(closed) and question is None
         if not valid:
             raise ValueError("Dispatch action and payload disagree.")
         return self

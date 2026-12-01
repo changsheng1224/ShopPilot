@@ -422,6 +422,7 @@ def test_restart_settles_once_with_zero_models_and_keeps_parallel_result(
         done = supervisor.turn(request("这不是一次新的确认"))
         assert done["subtask_outputs"]["sales"] == read_result and done["turn_index"] == turn_index
         assert done["session_write_count"] == 1 and "782.80" in done["reply"]
+        assert len(done["write_events"]) == 1 and done["write_events"][0][0] == 1
         result = SubtaskOutput.model_validate(done["subtask_outputs"][domain])
         assert result.mutation_receipt and result.mutation_receipt.replayed == lost_ack
         assert (
@@ -452,7 +453,7 @@ def test_restart_settles_once_with_zero_models_and_keeps_parallel_result(
             "session_write_count"
             not in SubtaskSlot.model_validate(again["subtask_slots"][domain]).domain_state
         )
-        assert again["session_write_count"] == 1
+        assert again["session_write_count"] == 1 and again["write_events"] == done["write_events"]
         with Session(engine) as session:
             assert export_db_snapshot(session, include_idempotency=True) == durable
 

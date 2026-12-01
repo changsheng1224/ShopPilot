@@ -14,10 +14,12 @@ from shoppilot.contracts.common import MutationResult
 from shoppilot.contracts.config import PolicyConfig
 from shoppilot.contracts.fsm import ChatRequest, ChatResponse, FsmState, FsmTurnTrace
 from shoppilot.contracts.multi_agent import SubtaskOutput, SubtaskSlot, SupervisorTurnTrace
+from shoppilot.contracts.task_stack import DisambiguationCard, TaskFrameSummary
 from shoppilot.graphs.state import AfterSalesState
 from shoppilot.graphs.tool_binder import StateToolBinder
 from shoppilot.llm import ChatModelProtocol
 from shoppilot.multimodal import VisionEvidenceParserProtocol, create_vision_evidence_parser
+from shoppilot.state.task_stack import TaskStack
 
 
 def utc_now() -> datetime:
@@ -43,10 +45,14 @@ def project_chat(state: SupervisorState, debug: bool) -> ChatResponse:
     current = [item.subtask_id for item in supervisor_trace.subtasks]
     slots = [SubtaskSlot.model_validate(s) for s in state.get("subtask_slots", {}).values()]
     by_id = {s.subtask_id: s for s in slots}
-    visible = [by_id[key] for key in current] + [
+    stack = _task_stack(state)
+    suspended = _suspended_ids(stack)
+    visible = [by_id[key] for key in current if key not in suspended] + [
         s
         for s in slots
-        if s.subtask_id not in current and s.status in ("active", "awaiting_user", "escalated")
+        if s.subtask_id not in current
+        and s.subtask_id not in suspended
+        and s.status in ("active", "awaiting_user", "escalated")
     ]
     published = state.get("published_subtasks", {})
     outputs = tuple(
@@ -85,7 +91,44 @@ def project_chat(state: SupervisorState, debug: bool) -> ChatResponse:
         subtasks=outputs or None,
         checkout_drafts=tuple(o.checkout_draft for o in outputs if o.checkout_draft) or None,
         dispute_bundle=next((o.dispute_bundle for o in outputs if o.dispute_bundle), None),
+        active_frame_id=stack.active_frame_id if stack else None,
+        task_stack=_open_summaries(stack),
+        disambiguation=_public_card(state),
     )
+
+
+def _suspended_ids(stack: TaskStack | None) -> set[str]:
+    if stack is None:
+        return set()
+    return {key for key, frame in stack.frames.items() if frame.status == "suspended"}
+
+
+def _task_stack(state: SupervisorState) -> TaskStack | None:
+    frames = state.get("frames")
+    if not frames:
+        return None
+    return TaskStack.model_validate(
+        {
+            "frames": frames,
+            "active_frame_id": state.get("active_frame_id"),
+            "frame_stack": state.get("frame_stack") or [],
+            "co_active_frame_ids": state.get("co_active_frame_ids") or [],
+        }
+    )
+
+
+def _open_summaries(stack: TaskStack | None) -> tuple[TaskFrameSummary, ...] | None:
+    if stack is None:
+        return None
+    order = (*stack.frame_stack, *stack.co_active_frame_ids)
+    if not order:
+        return None
+    return tuple(TaskFrameSummary.from_frame(stack.frames[key]) for key in order)
+
+
+def _public_card(state: SupervisorState) -> DisambiguationCard | None:
+    raw = state.get("disambiguation")
+    return DisambiguationCard.model_validate(raw) if raw else None
 
 
 class ChatService:

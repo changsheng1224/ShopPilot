@@ -30,7 +30,7 @@ def _restore(tools: SpecialistTools) -> AfterSalesState:
     actor = tools.actor_user_id
     if not actor or slot.domain != "after_sales" or slot.status not in ("active", "awaiting_user"):
         raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "售后任务未开放。")
-    if not slot.domain_state:
+    if "user_id" not in slot.domain_state:
         return AfterSalesState(
             user_id=actor,
             session_id=tools.session_id,
