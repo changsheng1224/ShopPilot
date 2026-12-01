@@ -43,10 +43,11 @@ from shoppilot.contracts.multi_agent import (
     TaskDispatchPlan,
 )
 from shoppilot.contracts.multimodal import ImageAttachment, VisualEvidence
-from shoppilot.contracts.task_stack import EntryContext
+from shoppilot.contracts.task_stack import EntityClues, EntryContext
 from shoppilot.contracts.tool_scope import DOMAIN_ALLOWED_TOOLS
 from shoppilot.contracts.tools import ToolResult
 from shoppilot.graphs.checkpointer import session_turn_lock
+from shoppilot.graphs.entry_guard import entry_for_turn
 from shoppilot.graphs.legacy_checkpoint import LegacyTurn, read_legacy_turn
 from shoppilot.guardrails.audit import record_guardrail_audit
 from shoppilot.guardrails.input_guard import InputGuard, wrap_untrusted_text
@@ -78,11 +79,6 @@ def _merge_tasks(previous: TaskMap, changes: TaskMap) -> TaskMap:
 def _turn_outputs[T](previous: dict[str, T], changes: dict[str, T]) -> dict[str, T]:
     # Admission is serial and sends an empty update to start each new buyer turn.
     return previous | changes if changes else {}
-
-
-def _entry_wire(request: ChatRequest) -> Wire | None:
-    entry = request.entry_context
-    return entry.model_dump(mode="json") if entry is not None else None
 
 
 def _retain_slot(before: SubtaskSlot, slot: SubtaskSlot) -> SubtaskSlot:
@@ -315,6 +311,77 @@ def _entry_model(state: SupervisorState) -> EntryContext | None:
     return EntryContext.model_validate(raw) if raw else None
 
 
+def _active_order(state: SupervisorState) -> str | None:
+    frames = state.get("frames") or {}
+    active = state.get("active_frame_id")
+    frame = frames.get(active) if isinstance(active, str) else None
+    if not isinstance(frame, dict):
+        return None
+    binding = frame.get("binding")
+    order_id = binding.get("order_id") if isinstance(binding, dict) else None
+    return order_id if isinstance(order_id, str) else None
+
+
+def _annotate_entry(plan: TaskDispatchPlan, entry: EntryContext | None) -> TaskDispatchPlan:
+    if entry is None:
+        return plan
+    specs = tuple(_entry_facts(spec, entry) for spec in plan.subtasks)
+    if specs == plan.subtasks:
+        return plan
+    return plan.model_copy(update={"subtasks": specs})
+
+
+def _entry_facts(spec: SubtaskSpec, entry: EntryContext) -> SubtaskSpec:
+    if spec.domain != "sales" or entry.entry_type not in ("product", "shop"):
+        return spec
+    facts = dict(spec.shared_facts)
+    if entry.entry_type == "shop":
+        if entry.shop_id is not None:
+            facts["shop_id"] = entry.shop_id
+    else:
+        if entry.product_id is not None:
+            facts["product_id"] = entry.product_id
+        if entry.sku_id is not None:
+            facts["sku_id"] = entry.sku_id
+        if entry.shop_id is not None:
+            facts["shop_id"] = entry.shop_id
+    if facts == spec.shared_facts:
+        return spec
+    return spec.model_copy(update={"shared_facts": facts})
+
+
+def _redirect_entry(state: SupervisorState, plan: TaskDispatchPlan) -> TaskDispatchPlan:
+    """A later order page naming another owned order pushes a new frame."""
+    entry = _entry_model(state)
+    current = _active_order(state)
+    spec = plan.subtasks[0] if len(plan.subtasks) == 1 else None
+    if (
+        entry is None
+        or entry.entry_type != "order"
+        or entry.order_id is None
+        or spec is None
+        or spec.domain == "sales"
+        or plan.action == "clarify"
+        or current is None
+        or current == entry.order_id
+    ):
+        return _annotate_entry(plan, entry)
+    slots = state.get("subtask_slots", {})
+    new_id = spec.subtask_id
+    if new_id in slots:
+        new_id = f"entry-{entry.order_id}"
+    if new_id in slots:
+        new_id = f"entry-{entry.order_id}-{state['turn_index']}"
+    clues = (spec.entity_clues or EntityClues()).model_copy(
+        update={"explicit_order_id": entry.order_id, "explicit_item_id": entry.item_id}
+    )
+    switched = TaskDispatchPlan(
+        action="interrupt_push",
+        subtasks=(spec.model_copy(update={"subtask_id": new_id, "entity_clues": clues}),),
+    )
+    return _annotate_entry(switched, entry)
+
+
 class Supervisor:
     def __init__(
         self,
@@ -382,11 +449,6 @@ class Supervisor:
                 if get_user(session, request.user_id) is None:
                     raise ShopPilotDomainError(ErrorCode.NOT_FOUND, "未找到会话。")
             previous = self.graph.get_state(config)
-            if "turn_plan" not in previous.values:
-                legacy = read_legacy_turn(self.saver, config, request.user_id, request.session_id)
-                if legacy:
-                    self._import_turn(config, legacy)
-                    previous = self.graph.get_state(config)
             if previous.values or previous.next:
                 owner = previous.values.get("user_id")
                 if owner is None and previous.metadata:
@@ -395,6 +457,16 @@ class Supervisor:
                     raise ShopPilotDomainError(ErrorCode.NOT_FOUND, "未找到会话。")
             else:
                 config["metadata"] = {"initial_buyer": request.user_id}
+            with self.sessions() as session:
+                accepted = entry_for_turn(
+                    session, request, previous.values.get("entry_context")
+                )
+            if "turn_plan" not in previous.values:
+                legacy = read_legacy_turn(self.saver, config, request.user_id, request.session_id)
+                if legacy:
+                    self._import_turn(config, legacy)
+                    previous = self.graph.get_state(config)
+            entry_wire = accepted.model_dump(mode="json") if accepted is not None else None
             incoming = (
                 None
                 if previous.next
@@ -404,7 +476,7 @@ class Supervisor:
                     user_message=request.message,
                     turn_index=previous.values.get("turn_index", 0) + 1,
                     attachments=self._validated_attachments(request),
-                    entry_context=_entry_wire(request),
+                    entry_context=entry_wire,
                 )
             )
             prior = cast(SupervisorState, previous.values)
@@ -585,7 +657,7 @@ class Supervisor:
                     response_schema=TaskDispatchPlan,
                 )
             )
-            plan = reply.parse_structured(TaskDispatchPlan)
+            plan = _redirect_entry(state, reply.parse_structured(TaskDispatchPlan))
             if any(k not in slots or not _available(slots[k]) for k in plan.abandoned_subtask_ids):
                 raise ValueError("Only an open task may be abandoned.")
             for spec in plan.subtasks:

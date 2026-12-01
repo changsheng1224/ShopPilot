@@ -259,19 +259,20 @@ def _activate(
     else:
         stack = _place(stack, slot, context)
     checked = _precheck(stack, slot, spec, context)
-    frame = stack.frames.get(slot.subtask_id)
+    placed = _limit_shop(checked.slot, context.entry)
+    frame = stack.frames.get(placed.subtask_id)
     if frame is not None and frame.status == "active":
         stack = _replace(
             stack,
             frame.model_copy(
                 update={
-                    "goal": checked.slot.goal,
-                    "binding": _binding(checked.slot, frame.binding),
-                    "domain_state": dict(checked.slot.domain_state),
+                    "goal": placed.goal,
+                    "binding": _binding(placed, frame.binding),
+                    "domain_state": dict(placed.domain_state),
                 }
             ),
         )
-    return stack, checked.slot, checked.output, checked.strict, checked.card
+    return stack, placed, checked.output, checked.strict, checked.card
 
 
 def _working_slot(slots: Mapping[str, object], spec: SubtaskSpec) -> SubtaskSlot:
@@ -357,7 +358,7 @@ class _Precheck:
 def _precheck(
     stack: TaskStack, slot: SubtaskSlot, spec: SubtaskSpec, context: _Context
 ) -> _Precheck:
-    if not _needs_resolver(spec, slot):
+    if not _needs_resolver(spec, slot, context.entry):
         return _Precheck(slot)
     request = ResolveRequest(
         user_id=context.user_id,
@@ -387,10 +388,21 @@ def _precheck(
     return _Precheck(slot)
 
 
-def _needs_resolver(spec: SubtaskSpec, slot: SubtaskSlot) -> bool:
+def _limit_shop(slot: SubtaskSlot, entry: EntryContext | None) -> SubtaskSlot:
+    if slot.domain != "sales" or entry is None or entry.entry_type != "shop" or not entry.shop_id:
+        return slot
+    return slot.model_copy(
+        update={"domain_state": {**slot.domain_state, "entry_shop_id": entry.shop_id}}
+    )
+
+
+def _needs_resolver(spec: SubtaskSpec, slot: SubtaskSlot, entry: EntryContext | None) -> bool:
     if spec.domain == "sales":
         return False
-    return spec.entity_clues is not None or _pending_card(slot) is not None
+    if spec.entity_clues is not None or _pending_card(slot) is not None:
+        return True
+    # An order page is itself the entity, even when the planner extracted no clues.
+    return entry is not None and entry.entry_type == "order"
 
 
 def _scope(spec: SubtaskSpec) -> Literal["order", "item"]:

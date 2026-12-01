@@ -29,7 +29,8 @@ def utc_now() -> datetime:
 def _display_state(slots: list[SubtaskSlot], trace: SupervisorTurnTrace) -> FsmState:
     if any(s.status == "awaiting_user" and s.domain_state.get("order_card") for s in slots):
         return "AWAITING_USER_CONFIRM"
-    if any(s.status == "escalated" for s in slots):
+    opened = [slot for slot in slots if slot.status in ("active", "awaiting_user")]
+    if any(slot.status == "escalated" for slot in slots) and not opened:
         return "ESCALATED"
     if (
         trace.plan is None
@@ -60,9 +61,7 @@ def project_chat(state: SupervisorState, debug: bool) -> ChatResponse:
         for s in visible
         if s.subtask_id in published
     )
-    case = next(
-        (s for s in visible if s.domain == "after_sales" and s.domain_state.get("fsm_state")), None
-    )
+    case = _active_case(visible, stack)
     fsm = (
         TypeAdapter(AfterSalesState).validate_python(case.domain_state)
         if case
@@ -94,6 +93,23 @@ def project_chat(state: SupervisorState, debug: bool) -> ChatResponse:
         active_frame_id=stack.active_frame_id if stack else None,
         task_stack=_open_summaries(stack),
         disambiguation=_public_card(state),
+    )
+
+
+def _active_case(slots: list[SubtaskSlot], stack: TaskStack | None) -> SubtaskSlot | None:
+    """The open frame owns the public state. A closed escalation does not replace it."""
+    active = stack.active_frame_id if stack is not None else None
+    preferred = [slot for slot in slots if slot.subtask_id == active]
+    others = [
+        slot for slot in slots if slot.subtask_id != active and slot.status != "escalated"
+    ]
+    return next(
+        (
+            slot
+            for slot in (*preferred, *others)
+            if slot.domain == "after_sales" and slot.domain_state.get("fsm_state")
+        ),
+        None,
     )
 
 

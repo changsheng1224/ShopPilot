@@ -11,6 +11,7 @@ from shoppilot.contracts.dto import ProductDTO, SkuDetailDTO, SkuDTO
 from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
 from shoppilot.contracts.pricing import CheckoutDraft, PriceQuote
 from shoppilot.contracts.tool_scope import DOMAIN_ALLOWED_TOOLS as TOOL_SCOPES
+from shoppilot.llm import ToolCallProposal
 
 DOMAIN_ALLOWED_TOOLS = TOOL_SCOPES["sales"]
 _INSTRUCTIONS = (
@@ -20,6 +21,10 @@ _INSTRUCTIONS = (
     "预算按实付筛选，不能用标价上限过滤。可说在您的预算内。"
     "只有买家明确要购买选定的商品才能调用 prepare_checkout_draft。完成查询后停止调用。"
 )
+_OTHER_SHOP = "当前位于指定店铺咨询范围，请改问本店商品。"
+_PRICED = frozenset(
+    {"get_sku_stock_and_price", "calculate_final_price", "prepare_checkout_draft"}
+)
 
 
 class SalesNeed(ReadModel):
@@ -27,6 +32,28 @@ class SalesNeed(ReadModel):
     preferences: str
     budget_cents: Cents | None = None
     clear_budget: StrictBool = False
+
+
+def _entry_shop(state: dict[str, JsonValue]) -> str | None:
+    shop = state.get("entry_shop_id")
+    return shop if isinstance(shop, str) else None
+
+
+def _force_shop(call: ToolCallProposal, shop: str | None) -> ToolCallProposal:
+    if shop is None or call.name != "search_products":
+        return call
+    return call.model_copy(update={"args": {**call.args, "shop_id": shop}})
+
+
+def _other_shop(value: object, shop: str) -> bool:
+    if isinstance(value, dict):
+        found = value.get("shop_id")
+        if isinstance(found, str) and found != shop:
+            return True
+        return any(_other_shop(item, shop) for item in value.values())
+    if isinstance(value, list):
+        return any(_other_shop(item, shop) for item in value)
+    return False
 
 
 def _money(cents: int) -> str:
@@ -102,7 +129,11 @@ class SalesAgent:
                 call = call.model_copy(
                     update={"args": {k: v for k, v in call.args.items() if k != "max_price_cents"}}
                 )
+            shop = _entry_shop(state)
+            call = _force_shop(call, shop)
             result = turn.read(call)
+            if shop is not None and call.name in _PRICED and _other_shop(result.facts, shop):
+                return turn.finish("awaiting_user", _OTHER_SHOP, state=state)
             if call.name == "search_products":
                 products = TypeAdapter(list[ProductDTO]).validate_python(result.facts["products"])
                 skus.update((s.sku_id, s) for product in products for s in product.skus)

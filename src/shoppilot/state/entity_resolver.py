@@ -226,7 +226,15 @@ def _request_clues(request: ResolveRequest) -> EntityClues:
         base = coerce_clues(request.raw_clues) or EntityClues()
     else:
         base = request.clues or EntityClues()
-    return _ground(base, request.message, request.entry)
+    entry = request.entry
+    if (
+        entry is not None
+        and entry.entry_type == "order"
+        and entry.item_id is not None
+        and base.explicit_item_id is None
+    ):
+        base = base.model_copy(update={"explicit_item_id": entry.item_id})
+    return _ground(base, request.message, entry)
 
 
 def _clue_payload(raw: object) -> dict[str, object] | None:
@@ -473,7 +481,8 @@ def _decide(
     if len(groups) >= 2:
         return _card(groups, request)
     if len(groups) == 1:
-        return _bound(groups[0], source, confirmed=False)
+        # The page the buyer opened is an explicit choice of that order.
+        return _bound(groups[0], source, confirmed=source == "entry_context")
     return UnresolvedResolution(message=VERIFY_ORDER)
 
 

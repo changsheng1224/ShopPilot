@@ -15,6 +15,7 @@ from shoppilot.config import Settings, require_resettable_env
 from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
 from shoppilot.contracts.fsm import ChatRequest
 from shoppilot.contracts.multimodal import ImageAttachment
+from shoppilot.contracts.task_stack import EntryContext
 from shoppilot.db.migrations import upgrade_head
 from shoppilot.db.seeder import BuiltinSeed, builtin_seed_path, reset_and_load_seed
 from shoppilot.db.session import SessionLocal, create_db_engine
@@ -78,6 +79,7 @@ def run_chat(
     scenario: Path | None,
     model_script: Path | None,
     debug_fsm: bool,
+    entry: EntryContext | None = None,
     image_paths: tuple[Path, ...] = (),
 ) -> int:
     settings = Settings()
@@ -116,7 +118,11 @@ def run_chat(
                 if not message:
                     continue
                 request = ChatRequest(
-                    session_id=thread, user_id=user, message=message, attachments=attachments
+                    session_id=thread,
+                    user_id=user,
+                    message=message,
+                    attachments=attachments,
+                    entry_context=entry,
                 )
                 attachments = ()
                 if debug_fsm:

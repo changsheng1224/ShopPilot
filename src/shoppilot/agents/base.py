@@ -77,7 +77,13 @@ class DomainToolRunner:
 
     def prepare(self, call: ToolCallProposal) -> ToolResult | SubtaskSlot:
         """Reads execute here. A checked write is returned to the checkpoint owner."""
-        return self._prepare(call, self.guard)
+        return self._prepare(self._entry_shop(call), self.guard)
+
+    def _entry_shop(self, call: ToolCallProposal) -> ToolCallProposal:
+        shop = self.slot.domain_state.get("entry_shop_id")
+        if call.name != "search_products" or not isinstance(shop, str):
+            return call
+        return call.model_copy(update={"args": {**call.args, "shop_id": shop}})
 
     @property
     def injection_risk(self) -> InjectionRisk:
