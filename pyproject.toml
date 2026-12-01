@@ -29,6 +29,7 @@ packages = [
     { include = "seeds/multi_agent_cases.yaml", to = "shoppilot" },
     { include = "seeds/demo_base.yaml", to = "shoppilot" },
     { include = "seeds/policy_pricing_cases.yaml", to = "shoppilot" },
+    { include = "seeds/handoff_lifecycle_cases.yaml", to = "shoppilot" },
 ]
 include = [
     { path = "alembic.ini", format = "sdist" },

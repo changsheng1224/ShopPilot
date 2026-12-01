@@ -23,6 +23,8 @@ def test_installed_wheel_runs_bundled_scenarios(tmp_path: Path) -> None:
             "shoppilot/agents/aggregator.py",
             "shoppilot/agents/base.py",
             "shoppilot/seeds/policy_pricing_cases.yaml",
+            "shoppilot/seeds/handoff_lifecycle_cases.yaml",
+            "shoppilot/db/alembic/versions/add_handoff_and_service_tasks.py",
             "shoppilot/contracts/commerce_rules.yaml",
             "shoppilot/db/alembic/versions/add_guardrail_audit_logs.py",
         }.issubset(archive.namelist())

@@ -15,6 +15,18 @@ from shoppilot.db.models import Base
 
 type Snapshot = dict[str, dict[str, dict[str, JsonValue]]]
 
+# Conversation and event logs are operational. service_tasks stays in the business snapshot.
+_OPERATIONAL_TABLES = frozenset(
+    {
+        "sessions",
+        "session_messages",
+        "handoff_packages",
+        "human_decision_audits",
+        "business_events",
+        "task_notifications",
+    }
+)
+
 
 class FieldChange(TypedDict):
     before: JsonValue
@@ -55,6 +67,7 @@ def export_db_snapshot(
     ignore_fields: Collection[str] = ("created_at", "updated_at"),
     include_idempotency: bool = False,
     include_audit: bool = False,
+    include_operational: bool = False,
 ) -> Snapshot:
     connection = session.connection()
     snapshot: Snapshot = {}
@@ -64,6 +77,9 @@ def export_db_snapshot(
                 continue
         elif name == "guardrail_audit_logs":
             if not include_audit:
+                continue
+        elif name in _OPERATIONAL_TABLES:
+            if not include_operational:
                 continue
         elif name in ignore_tables:
             continue

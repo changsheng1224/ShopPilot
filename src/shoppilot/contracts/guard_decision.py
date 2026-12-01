@@ -25,6 +25,7 @@ type GuardViolationType = (
         "WRITE_QUOTA_EXCEEDED",
         "UNCONFIRMED_WRITE",
         "PROMPT_INJECTION",
+        "OWNERSHIP_LOCKED",
     ]
 )
 type GuardFallbackAction = Literal["none", "regenerate", "safe_template", "escalate"]

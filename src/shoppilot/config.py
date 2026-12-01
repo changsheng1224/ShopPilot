@@ -33,6 +33,10 @@ class Settings(BaseSettings):
     vision_confidence_threshold: Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)] = 0.75
     vision_max_image_bytes: Annotated[int, Field(gt=0)] = 5 * 1024 * 1024
     max_open_task_frames: Annotated[int, Field(gt=0)] = 5
+    handoff_max_consecutive_clarifies: Annotated[int, Field(gt=0)] = 2
+    handoff_sentiment_appease_turns: Annotated[int, Field(ge=0)] = 1
+    desk_api_token: SecretStr | None = Field(default=None, exclude=True, repr=False)
+    events_api_token: SecretStr | None = Field(default=None, exclude=True, repr=False)
     suspended_confirm_ttl_seconds: Annotated[int, Field(gt=0)] = 1800
     max_parallel_subtasks: Annotated[int, Field(gt=0)] = 4
     llm_guard_model: Identifier | None = None
