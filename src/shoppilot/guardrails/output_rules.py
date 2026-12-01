@@ -42,6 +42,10 @@ _ACTION = re.compile(
     rf"{_DONE}(?:把|将)(?:您的?)?{_ADDRESS}(?:修改|更改|更新|改好)|"
     rf"{_ADDRESS}(?:已经|已)(?:修改|更改|更新|改好)|"
     r"\b(?:shipping\s+)?address\s+has\s+been\s+(?:updated|changed)\b)"
+    rf"|(?P<expedite>{_DONE}(?:为您)?(?:登记|创建|提交)(?:了)?催发货(?:工单|申请)?|"
+    r"催发货(?:工单|申请)?已(?:登记|创建|提交))"
+    rf"|(?P<ticket>{_DONE}(?:创建|登记|提交)(?:了)?(?:争议|人工)?工单|"
+    r"(?:争议|人工)?工单已(?:创建|登记|提交))"
     rf"|(?P<apply>{_DONE}(?:办理|安排|发起)(?:了)?(?:您的?)?{_CASE}|"
     rf"{_CASE}(?:已经|已)发起|{_DONE}{_APPLY}(?:了)?(?:您的?)?(?:{_CASE})?|"
     rf"(?:{_CASE}|申请)(?:已经|已被?){_APPLY}|{_CASE}(?:提交|受理|创建|生成)成功)"
@@ -103,8 +107,17 @@ def _money_mismatch(reply: str, facts: OutputFactContext) -> bool:
 
 def _supported(match: re.Match[str], facts: OutputFactContext) -> bool:
     receipt, case = facts.mutation_receipt, facts.after_sales
-    if match.lastgroup == "cancel" or receipt is None or not receipt.ok or receipt.error_code:
+    if receipt is None or not receipt.ok or receipt.error_code:
         return False
+    if match.lastgroup == "cancel":
+        return (
+            facts.confirmed_cancel_order_id == receipt.entity_id and receipt.entity_type == "order"
+        )
+    if match.lastgroup in ("ticket", "expedite"):
+        ticket = facts.confirmed_ticket
+        return ticket is not None and (
+            (match.lastgroup == "expedite") == (ticket.category == "expedite_shipment")
+        )
     if match.lastgroup == "address" or "改址" in match.group():
         card = facts.confirmation_snapshot
         return (

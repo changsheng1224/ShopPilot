@@ -157,6 +157,18 @@ def _quote(ctx: ToolContext, args: QuoteArgs) -> Output:
     return quote.model_dump(mode="json"), None
 
 
+def _price(ctx: ToolContext, args: DraftArgs) -> Output:
+    quote = checkout.calculate_final_price(
+        ctx.session,
+        user_id=args.user_id,
+        items=args.items,
+        coupon_ids=args.coupon_ids,
+        now=ctx.now,
+        policy=ctx.policy,
+    )
+    return quote.model_dump(mode="json"), None if quote.in_stock else "所选规格库存不足。"
+
+
 def _draft(ctx: ToolContext, args: DraftArgs) -> Output:
     draft = checkout.prepare_checkout_draft(
         ctx.session,
@@ -195,5 +207,6 @@ READ_TOOLS = (
         QuoteArgs,
         _quote,
     ),
+    define_tool("calculate_final_price", "read", "核算商品与优惠券的到手价。", DraftArgs, _price),
     define_tool("prepare_checkout_draft", "read", "生成待买家确认的配单草稿。", DraftArgs, _draft),
 )

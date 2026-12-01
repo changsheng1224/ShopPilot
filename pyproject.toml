@@ -25,6 +25,7 @@ shoppilot-cli = "shoppilot.cli:main"
 packages = [
     { include = "shoppilot", from = "src" },
     { include = "alembic", to = "shoppilot/db" },
+    { include = "seeds/multi_agent_cases.yaml", to = "shoppilot" },
     { include = "seeds/demo_base.yaml", to = "shoppilot" },
     { include = "seeds/policy_pricing_cases.yaml", to = "shoppilot" },
 ]

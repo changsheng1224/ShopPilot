@@ -121,6 +121,7 @@ def _apply_combination(
                 label=coupon.coupon_id,
                 coupon_id=coupon.coupon_id,
                 user_coupon_id=coupon.user_coupon_id,
+                min_spend_cents=coupon.min_spend_cents,
                 discount_cents=amount,
             )
         )

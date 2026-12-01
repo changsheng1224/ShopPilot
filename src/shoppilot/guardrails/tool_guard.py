@@ -3,18 +3,20 @@
 import json
 from dataclasses import dataclass
 from time import perf_counter
-from typing import Annotated
+from typing import Annotated, Self
 
 from pydantic import Field, JsonValue, RootModel, StrictBool, StrictInt, ValidationError
 
 from shoppilot.config import Settings
-from shoppilot.contracts.common import Identifier, ReadModel
+from shoppilot.contracts.common import Identifier, MutationResult, ReadModel
 from shoppilot.contracts.config import load_policy_config
 from shoppilot.contracts.confirmation import (
     AddressProposal,
+    CancelConfirmationSnapshot,
     ExchangeProposal,
     RefundOnlyProposal,
     ReturnProposal,
+    TicketRegistration,
     build_idempotency_key,
     confirmation_business_args,
     max_claim_shipping_refund,
@@ -27,9 +29,12 @@ from shoppilot.contracts.guardrail import (
     GuardViolationType,
     InjectionRisk,
 )
+from shoppilot.contracts.multi_agent import SubtaskSlot
 from shoppilot.contracts.policy import RefundQuote
+from shoppilot.contracts.tool_scope import domain_tool_names
 from shoppilot.contracts.tools import ToolResult
 from shoppilot.guardrails.audit import record_guardrail_audit
+from shoppilot.llm import ToolCallProposal
 from shoppilot.pricing.refund import QuoteValidityError, verify_refund_quote
 from shoppilot.services.idempotency import canonical_request_hash, read_replay
 from shoppilot.services.mutations import address_request_payload, after_sales_request_payload
@@ -37,12 +42,26 @@ from shoppilot.services.queries_orders import get_order_detail, order_accessible
 from shoppilot.services.refund_amounts import order_goods_exposure
 from shoppilot.tools import ToolContext, ToolDefinition, select_tools
 from shoppilot.tools.base import OrderArgs, UserArgs
+from shoppilot.tools.write_tools import CancelProposal, RegistrationProposal
+
+_CHECKPOINT_FIELDS = {
+    "fsm_state",
+    "intent",
+    "user_confirmed",
+    "confirmation_snapshot",
+    "refund_quote",
+    "cancel_confirmation",
+    "registration",
+}
 
 
 class ToolGuardContext(ReadModel):
     session_id: Identifier
     fsm_state: FsmState
     allowed_tools: frozenset[str]
+    slot: SubtaskSlot | None = None
+    cancel_confirmation: CancelConfirmationSnapshot | None = None
+    registration: TicketRegistration | None = None
     actor_user_id: str | None
     intent: AfterSalesIntent | None = None
     user_confirmed: StrictBool = False
@@ -50,6 +69,43 @@ class ToolGuardContext(ReadModel):
     session_write_count: Annotated[StrictInt, Field(ge=0)] = 0
     refund_quote: RefundQuote | None = None
     confirmation_snapshot: ConfirmationSnapshot | None = None
+
+    def pending_slot(self, proposal: dict[str, JsonValue]) -> SubtaskSlot:
+        assert self.slot is not None
+        facts = self.model_dump(mode="json", include=_CHECKPOINT_FIELDS)
+        return self.slot.model_copy(
+            update={
+                "domain_state": {**self.slot.domain_state, **facts, "pending_proposal": proposal}
+            }
+        )
+
+    @classmethod
+    def from_slot(
+        cls,
+        slot: SubtaskSlot,
+        *,
+        session_id: str,
+        actor_user_id: str,
+        allowed_tools: frozenset[str],
+        session_write_count: int,
+        injection_risk: InjectionRisk,
+    ) -> Self:
+        # Permissions, caller identity and global counters come from the current parent session.
+        saved = {k: v for k, v in slot.domain_state.items() if k in _CHECKPOINT_FIELDS}
+        return cls.model_validate_json(
+            json.dumps(
+                {
+                    **saved,
+                    "slot": slot.model_dump(mode="json"),
+                    "session_id": session_id,
+                    "actor_user_id": actor_user_id,
+                    "allowed_tools": sorted(allowed_tools),
+                    "session_write_count": session_write_count,
+                    "injection_risk": injection_risk,
+                }
+            ),
+            strict=True,
+        )
 
 
 @dataclass(frozen=True)
@@ -86,7 +142,11 @@ def _strings_fit(value: JsonValue, limit: int) -> bool:
     return not isinstance(value, str) or len(value) <= limit
 
 
-def _parse(tool: ToolDefinition, wire: str) -> ReadModel:
+def _parse(tool: ToolDefinition, wire: str, scoped: bool) -> ReadModel:
+    if scoped and tool.name == "cancel_order":
+        return CancelProposal.model_validate_json(wire, strict=True)
+    if scoped and tool.name in ("escalate_to_human_ticket", "register_expedite_shipment"):
+        return RegistrationProposal.model_validate_json(wire, strict=True)
     if tool.name == "create_after_sales_request":
         return _Claim.model_validate_json(wire, strict=True).root
     if tool.name == "update_shipping_address":
@@ -103,41 +163,6 @@ def _accessible(args: ReadModel, ctx: ToolContext, actor: str) -> bool:
         return order_accessible_to(ctx.session, actor, args.order_id)
     if isinstance(args, (RefundOnlyProposal, ReturnProposal, ExchangeProposal)):
         return order_accessible_to(ctx.session, actor, args.order_id, (args.item_id,))
-    return True
-
-
-def _matches_receipt(
-    tool: str, args: WriteProposal, ctx: ToolContext, state: ToolGuardContext
-) -> bool:
-    card = state.confirmation_snapshot
-    if card is None or card.confirm_turn_id is None:
-        return False
-    key = build_idempotency_key(
-        state.session_id, card.order_id, card.item_id, card.intent, card.confirm_turn_id
-    )
-    if isinstance(args, AddressProposal):
-        payload = address_request_payload(
-            order_id=args.order_id,
-            expected_version=card.order_version,
-            new_address=args.new_address,
-            policy_checked=True,
-        )
-    else:
-        payload = after_sales_request_payload(
-            **args.model_dump(),
-            expected_order_version=card.order_version,
-            policy_checked=True,
-            quote_confirmation=state.refund_quote.model_dump(mode="json")
-            if state.refund_quote
-            else None,
-        )
-    receipt = read_replay(
-        ctx.session, idempotency_key=key, operation=tool, digest=canonical_request_hash(payload)
-    )
-    if receipt is None:
-        return False
-    if not receipt.ok or receipt.idempotency_key != key or receipt.error_code is not None:
-        raise ShopPilotDomainError(ErrorCode.IDEMPOTENCY_CONFLICT, "Invalid stored receipt.")
     return True
 
 
@@ -190,6 +215,118 @@ def _confirmed(args: WriteProposal, state: ToolGuardContext) -> bool:
     return quote is None
 
 
+@dataclass(frozen=True)
+class ScopedOperation:
+    key: str
+    operation: str
+    payload: dict[str, object]
+    wire: dict[str, object]
+
+    def stored_receipt(self, ctx: ToolContext) -> MutationResult | None:
+        receipt = read_replay(
+            ctx.session,
+            idempotency_key=self.key,
+            operation=self.operation,
+            digest=canonical_request_hash(self.payload),
+        )
+        if receipt is not None and (
+            not receipt.ok or receipt.idempotency_key != self.key or receipt.error_code is not None
+        ):
+            raise ShopPilotDomainError(ErrorCode.IDEMPOTENCY_CONFLICT, "Invalid stored receipt.")
+        return receipt
+
+
+def _after_sales_operation(
+    tool: str, args: WriteProposal, state: ToolGuardContext
+) -> ScopedOperation | None:
+    card = state.confirmation_snapshot
+    if card is None or card.confirm_turn_id is None:
+        return None
+    key = build_idempotency_key(
+        state.session_id, card.order_id, card.item_id, card.intent, card.confirm_turn_id
+    )
+    wire = args.model_dump(mode="json")
+    if isinstance(args, AddressProposal):
+        wire["expected_version"] = card.order_version
+        payload = address_request_payload(
+            order_id=args.order_id,
+            expected_version=card.order_version,
+            new_address=args.new_address,
+            policy_checked=True,
+        )
+    else:
+        wire["expected_order_version"] = card.order_version
+        if state.refund_quote:
+            wire["quote"] = state.refund_quote.model_dump(mode="json")
+        payload = after_sales_request_payload(
+            **args.model_dump(),
+            expected_order_version=card.order_version,
+            policy_checked=True,
+            quote_confirmation=state.refund_quote.model_dump(mode="json")
+            if state.refund_quote
+            else None,
+        )
+    return ScopedOperation(key, tool, payload, {**wire, "idempotency_key": key})
+
+
+def _registration_or_cancel(
+    tool: str, args: CancelProposal | RegistrationProposal, state: ToolGuardContext
+) -> ScopedOperation | None:
+    """Resolve one authorized write from the server slot, never from model-supplied controls."""
+    slot = state.slot
+    if slot is None or slot.order_id != args.order_id:
+        return None
+    identity = (state.session_id, slot.subtask_id, args.order_id)
+    turn: int | None = None
+    wire = args.model_dump(mode="json")
+    if isinstance(args, CancelProposal):
+        card = state.cancel_confirmation
+        if (
+            tool != "cancel_order"
+            or slot.domain != "order"
+            or not state.user_confirmed
+            or card is None
+            or card.confirm_turn_id is None
+            or (card.session_id, card.subtask_id, card.order_id) != identity
+            or (card.reason, card.order_version) != (args.reason, slot.order_version)
+        ):
+            return None
+        turn = card.confirm_turn_id
+        wire["expected_version"] = card.order_version
+        operation, payload = tool, dict(wire)
+    else:
+        ticket = state.registration
+        if ticket is None or (ticket.session_id, ticket.subtask_id, ticket.order_id) != identity:
+            return None
+        expedite = ticket.basis == "buyer_expedite"
+        if (
+            slot.domain != ("order" if expedite else "dispute")
+            or tool != ("register_expedite_shipment" if expedite else "escalate_to_human_ticket")
+            or (args.user_id, args.summary, args.evidence_refs)
+            != (ticket.user_id, ticket.summary, ticket.evidence_refs)
+        ):
+            return None
+        payload = {**wire, "category": ticket.category}
+        if not expedite:
+            wire["category"] = ticket.category
+        operation = "create_dispute_ticket"
+    key = canonical_request_hash({"scope": identity, "tool": tool, "confirmation": turn})
+    return ScopedOperation(key, operation, payload, {**wire, "idempotency_key": key})
+
+
+def operation_for_call(call: ToolCallProposal, state: ToolGuardContext) -> ScopedOperation | None:
+    definitions = select_tools(allowed_names=(call.name,))
+    if not definitions or definitions[0].risk_level != "write":
+        return None
+    args = _parse(definitions[0], json.dumps(call.args), state.slot is not None)
+    if isinstance(args, (CancelProposal, RegistrationProposal)):
+        return _registration_or_cancel(call.name, args, state)
+    if isinstance(args, (AddressProposal, ReturnProposal, RefundOnlyProposal, ExchangeProposal)):
+        if _confirmed(args, state):
+            return _after_sales_operation(call.name, args, state)
+    return None
+
+
 class ToolGuardrailMiddleware:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -198,7 +335,8 @@ class ToolGuardrailMiddleware:
         self, tool: str, args: WriteProposal, ctx: ToolContext, state: ToolGuardContext
     ) -> _Refusal | None:
         try:
-            replay = _matches_receipt(tool, args, ctx, state)
+            operation = _after_sales_operation(tool, args, state)
+            replay = operation.stored_receipt(ctx) if operation else None
         except ValidationError:
             return _CONFLICT
         except ShopPilotDomainError as exc:
@@ -216,6 +354,32 @@ class ToolGuardrailMiddleware:
             return _CONFIRM
         return _RISK if state.injection_risk == "high" else None
 
+    def _scoped_check(
+        self,
+        tool: str,
+        args: CancelProposal | RegistrationProposal,
+        ctx: ToolContext,
+        state: ToolGuardContext,
+    ) -> _Refusal | None:
+        op = _registration_or_cancel(tool, args, state)
+        if op is None:
+            return _CONFIRM
+        if state.injection_risk == "high":
+            return _RISK
+        try:
+            receipt = op.stored_receipt(ctx)
+        except ValidationError:
+            return _CONFLICT
+        except ShopPilotDomainError as exc:
+            if exc.error_code == ErrorCode.IDEMPOTENCY_CONFLICT:
+                return _CONFLICT
+            raise
+        if receipt is not None:
+            return None
+        if state.session_write_count >= self.settings.guardrail_max_writes_per_session:
+            return _QUOTA
+        return None
+
     def _check(
         self, tool: ToolDefinition | None, raw: JsonValue, ctx: ToolContext, state: ToolGuardContext
     ) -> _Refusal | None:
@@ -227,7 +391,14 @@ class ToolGuardrailMiddleware:
                 return _SCHEMA
             if tool is None:
                 return _STATE
-            args = _parse(tool, wire)
+            if state.slot is not None and (
+                state.slot.status not in ("active", "awaiting_user")
+                or tool.name not in state.allowed_tools
+                or tool.name
+                not in domain_tool_names(state.slot.domain, state.fsm_state, state.intent)
+            ):
+                return _STATE
+            args = _parse(tool, wire, state.slot is not None)
         except (ValueError, TypeError, RecursionError):
             return _SCHEMA
         actor = state.actor_user_id
@@ -242,10 +413,21 @@ class ToolGuardrailMiddleware:
             return _OWNER
         if tool.risk_level == "read":
             return None
+        if state.slot is not None and isinstance(args, (CancelProposal, RegistrationProposal)):
+            return self._scoped_check(tool.name, args, ctx, state)
         if not isinstance(
             args, (AddressProposal, ReturnProposal, RefundOnlyProposal, ExchangeProposal)
         ):
             return _STATE
+        if state.slot is not None:
+            card = state.confirmation_snapshot
+            if card is None or (state.slot.order_id, state.slot.order_version) != (
+                args.order_id,
+                card.order_version,
+            ):
+                return _CONFIRM
+            if not isinstance(args, AddressProposal) and state.slot.item_id != args.item_id:
+                return _CONFIRM
         return self._write_check(tool.name, args, ctx, state)
 
     def _evaluate(

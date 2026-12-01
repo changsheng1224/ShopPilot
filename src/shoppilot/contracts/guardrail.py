@@ -7,7 +7,7 @@ from pydantic import Field, StrictBool, StrictInt, computed_field, model_validat
 
 from shoppilot.contracts.common import Cents, Identifier, MutationResult, ReadModel
 from shoppilot.contracts.confirmation import max_claim_shipping_refund
-from shoppilot.contracts.dto import AfterSalesDTO
+from shoppilot.contracts.dto import AfterSalesDTO, DisputeTicketDTO
 from shoppilot.contracts.fsm import AfterSalesIntent, ConfirmationSnapshot, FsmState
 from shoppilot.contracts.guard_decision import (
     GuardFallbackAction as GuardFallbackAction,
@@ -51,10 +51,30 @@ class OutputFactContext(ReadModel):
     after_sales: AfterSalesDTO | None = None
     strict_mode: StrictBool = False
     eligible_goods_cents: Cents | None = None
+    extra_allowed_amounts_cents: tuple[Cents, ...] = ()
+    confirmed_cancel_order_id: Identifier | None = None
+    confirmed_ticket: DisputeTicketDTO | None = None
 
     @model_validator(mode="after")
     def check_fact_identity(self) -> Self:
         receipt, case = self.mutation_receipt, self.after_sales
+        if self.confirmed_cancel_order_id is not None and (
+            receipt is None
+            or not receipt.ok
+            or receipt.error_code
+            or receipt.entity_type != "order"
+            or receipt.entity_id != self.confirmed_cancel_order_id
+            or self.intent is not None
+        ):
+            raise ValueError("Cancellation requires a matching successful order receipt.")
+        if self.confirmed_ticket is not None and (
+            receipt is None
+            or not receipt.ok
+            or receipt.error_code
+            or receipt.entity_type != "dispute_ticket"
+            or receipt.entity_id != self.confirmed_ticket.ticket_id
+        ):
+            raise ValueError("Registration requires a matching successful ticket receipt.")
         if case is not None and (
             receipt is None
             or not receipt.ok
@@ -92,11 +112,11 @@ class OutputFactContext(ReadModel):
 
 
 def derive_allowed_amounts_cents(facts: OutputFactContext) -> tuple[Cents, ...]:
+    amounts = set(facts.extra_allowed_amounts_cents)
     if facts.intent == "EXCHANGE":
-        return (0,)
+        amounts.add(0)
     if facts.intent not in ("REFUND_ONLY", "RETURN_REFUND"):
-        return ()
-    amounts: set[int] = set()
+        return tuple(sorted(amounts))
     quote = facts.refund_quote
     if quote is not None:
         goods, shipping = quote.max_refundable_cents, quote.shipping_refund_cents

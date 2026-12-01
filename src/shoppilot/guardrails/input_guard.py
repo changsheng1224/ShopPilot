@@ -185,6 +185,8 @@ def sanitize_external_facts(facts: dict[str, object]) -> tuple[dict[str, object]
                 ):
                     value = protect("product_description", value)
                 elif key in (
+                    "summary",
+                    "default_address",
                     "reason",
                     "cancel_reason",
                     "shipping_address",

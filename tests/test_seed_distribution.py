@@ -17,6 +17,8 @@ def test_installed_wheel_runs_bundled_scenarios(tmp_path: Path) -> None:
     with ZipFile(wheel) as archive:
         assert {
             "shoppilot/seeds/demo_base.yaml",
+            "shoppilot/seeds/multi_agent_cases.yaml",
+            "shoppilot/agents/base.py",
             "shoppilot/seeds/policy_pricing_cases.yaml",
             "shoppilot/contracts/commerce_rules.yaml",
             "shoppilot/db/alembic/versions/add_guardrail_audit_logs.py",

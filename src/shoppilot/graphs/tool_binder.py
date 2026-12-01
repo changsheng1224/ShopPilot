@@ -1,47 +1,23 @@
 """State-scoped model schemas and the single dispatch boundary for graph nodes."""
 
 from collections.abc import Sequence
-from types import MappingProxyType
 
 from shoppilot.contracts.errors import ErrorCode
 from shoppilot.contracts.fsm import AfterSalesIntent, ConfirmationSnapshot, FsmState
 from shoppilot.contracts.policy import RefundQuote
+from shoppilot.contracts.tool_scope import STATE_ALLOWED_TOOLS as STATE_ALLOWED_TOOLS
+from shoppilot.contracts.tool_scope import state_tool_names
 from shoppilot.contracts.tools import ToolResult
 from shoppilot.graphs.guards import PROPOSAL_SCHEMAS, GuardState, confirmed_mutation_args
 from shoppilot.guardrails.tool_guard import ToolGuardContext, ToolGuardrailMiddleware
 from shoppilot.llm import ToolCallProposal, ToolSpec
 from shoppilot.tools import ToolContext, invoke_tool, select_tools
 
-STATE_ALLOWED_TOOLS: MappingProxyType[FsmState, tuple[str, ...]] = MappingProxyType(
-    {
-        "INIT": (),
-        "IDENTIFY_ORDER": ("list_user_orders", "get_order_detail", "get_shipment_tracking"),
-        "CHECK_ELIGIBILITY": (
-            "check_after_sales_eligibility",
-            "calculate_refund_quote",
-            "get_sku_stock_and_price",
-        ),
-        "AWAITING_USER_CONFIRM": (),
-        "EXECUTE_MUTATION": ("create_after_sales_request", "update_shipping_address"),
-        "SETTLED": (),
-        "ESCALATED": (),
-    }
-)
-
 
 class StateToolBinder:
     middleware: ToolGuardrailMiddleware | None = None
 
-    @staticmethod
-    def allowed_tool_names(
-        fsm_state: FsmState, intent: AfterSalesIntent | None = None
-    ) -> tuple[str, ...]:
-        if fsm_state == "EXECUTE_MUTATION":
-            if intent not in PROPOSAL_SCHEMAS:
-                return ()
-            claim, address = STATE_ALLOWED_TOOLS[fsm_state]
-            return (address if intent == "CHANGE_ADDRESS" else claim,)
-        return STATE_ALLOWED_TOOLS.get(fsm_state, ())
+    allowed_tool_names = staticmethod(state_tool_names)
 
     def export_bound_tool_specs(
         self, fsm_state: FsmState, intent: AfterSalesIntent | None = None

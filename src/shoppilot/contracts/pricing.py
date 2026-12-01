@@ -30,6 +30,7 @@ class AppliedDiscountLine(ReadModel):
     label: str
     coupon_id: Identifier | None = None
     user_coupon_id: Identifier | None = None
+    min_spend_cents: Cents | None = None
     discount_cents: Cents
 
 

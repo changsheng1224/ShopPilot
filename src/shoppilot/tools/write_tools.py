@@ -56,10 +56,21 @@ class AfterSalesArgs(WriteOrderArgs):
         return (self.item_id,)
 
 
-class TicketArgs(WriteOrderArgs, UserArgs):
-    category: Identifier
+class RegistrationProposal(OrderArgs, UserArgs):
     summary: Identifier
     evidence_refs: tuple[Identifier, ...]
+
+
+class CancelProposal(OrderArgs):
+    reason: Identifier
+
+
+class ExpediteArgs(RegistrationProposal):
+    idempotency_key: Identifier
+
+
+class TicketArgs(ExpediteArgs):
+    category: Identifier
 
 
 def _allow(result: EligibilityResult) -> None:
@@ -162,11 +173,27 @@ def _after_sales(ctx: ToolContext, args: AfterSalesArgs) -> Output:
 
 
 def _ticket(ctx: ToolContext, args: TicketArgs) -> Output:
+    if args.category == "expedite_shipment":
+        raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "催发货请使用履约登记工具。")
     result = mutations.create_dispute_ticket(ctx.session, **args.model_dump())
     return result.model_dump(mode="json"), None
 
 
+def _expedite(ctx: ToolContext, args: ExpediteArgs) -> Output:
+    result = mutations.create_dispute_ticket(
+        ctx.session, category="expedite_shipment", **args.model_dump()
+    )
+    return result.model_dump(mode="json"), None
+
+
 WRITE_TOOLS = (
+    define_tool(
+        "register_expedite_shipment",
+        "write",
+        "为未发货订单登记催发货。",
+        ExpediteArgs,
+        _expedite,
+    ),
     define_tool(
         "update_shipping_address",
         "write",

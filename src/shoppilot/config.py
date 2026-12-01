@@ -29,6 +29,10 @@ class Settings(BaseSettings):
     llm_provider: Literal["openai_compatible", "fake"] = "fake"
     llm_base_url: AnyHttpUrl | None = None
     llm_model: Identifier | None = None
+    llm_vision_model: Identifier | None = None
+    vision_confidence_threshold: Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)] = 0.75
+    vision_max_image_bytes: Annotated[int, Field(gt=0)] = 5 * 1024 * 1024
+    max_parallel_subtasks: Annotated[int, Field(gt=0)] = 4
     llm_guard_model: Identifier | None = None
     llm_api_key: SecretStr | None = Field(default=None, exclude=True, repr=False)
     llm_timeout_seconds: Annotated[float, Field(gt=0, allow_inf_nan=False)] = 30.0

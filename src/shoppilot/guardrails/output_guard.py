@@ -36,6 +36,8 @@ class ModelComplianceReviewer:
             "state": facts.fsm_state,
             "intent": facts.intent,
             "receipt_entity": receipt.entity_type if receipt and receipt.ok else None,
+            "confirmed_cancel_order_id": facts.confirmed_cancel_order_id,
+            "ticket_category": facts.confirmed_ticket.category if facts.confirmed_ticket else None,
             "after_sales_status": case.status if case else None,
             "allowed_amounts_cents": facts.allowed_amounts_cents,
         }

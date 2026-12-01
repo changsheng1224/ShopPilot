@@ -25,8 +25,30 @@ from shoppilot.contracts.guardrail import (
     OutputFactContext,
     derive_allowed_amounts_cents,
 )
+from shoppilot.contracts.multi_agent import (
+    AgentDomain,
+    DisputeEvidenceBundle,
+    SubtaskOutput,
+    SubtaskSlot,
+    SubtaskSpec,
+    SubtaskStatus,
+    SupervisorTurnTrace,
+    TaskDispatchPlan,
+)
+from shoppilot.contracts.multimodal import EvidenceKind, ImageAttachment, VisualEvidence
 
 __all__ = [
+    "EvidenceKind",
+    "ImageAttachment",
+    "VisualEvidence",
+    "AgentDomain",
+    "DisputeEvidenceBundle",
+    "SubtaskOutput",
+    "SubtaskSlot",
+    "SubtaskSpec",
+    "SubtaskStatus",
+    "SupervisorTurnTrace",
+    "TaskDispatchPlan",
     "AfterSalesIntent",
     "ChatRequest",
     "ChatResponse",
