@@ -50,6 +50,8 @@ class GuardState(TypedDict, total=False):
     user_confirmed: bool
     injection_risk: InjectionRisk
     session_write_count: int
+    active_binding: dict[str, object] | None
+    pending_disambiguation: bool
 
 
 def can_enter_check_eligibility(state: GuardState) -> bool:

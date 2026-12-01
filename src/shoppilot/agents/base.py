@@ -188,6 +188,7 @@ class DomainToolRunner:
         return self._prepare(call, guard)
 
     def _prepare(self, call: ToolCallProposal, guard: ToolGuardContext) -> ToolResult | SubtaskSlot:
+        guard = guard.framed()
         if self.remaining == 0:
             guard = guard.model_copy(update={"allowed_tools": frozenset()})
         else:
@@ -215,7 +216,7 @@ class DomainToolRunner:
             self.slot.domain_state.get("pending_proposal"), strict=True
         )
         (tool,) = select_tools(allowed_names=(pending.name,)) or (None,)
-        guard = self.guard
+        guard = self.guard.framed()
         if tool is None or tool.risk_level != "write":
             guard = guard.model_copy(update={"allowed_tools": frozenset()})
         blocked = self.middleware.guard_and_log(pending.name, pending.args, self.context, guard)

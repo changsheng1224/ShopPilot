@@ -68,13 +68,23 @@ def list_user_orders(
 
 
 def list_user_order_candidates(
-    session: Session, user_id: str, *, shop_id: str | None = None, limit: int = 50
+    session: Session,
+    user_id: str,
+    *,
+    shop_id: str | None = None,
+    order_id: str | None = None,
+    limit: int = 50,
 ) -> tuple[OrderCandidateDTO, ...]:
     check_nonnegative(limit, "limit")
     orders = select(Order.order_id).where(Order.user_id == user_id)
     if shop_id is not None:
         orders = orders.where(Order.shop_id == shop_id)
+    if order_id is not None:
+        orders = orders.where(Order.order_id == order_id)
     ordering = (Order.created_at.desc(), Order.order_id)
+    # An explicit order is verified even when it is older than the candidate page.
+    ordered = orders.order_by(*ordering)
+    page = ordered if order_id is not None else ordered.limit(limit)
     # Page orders before joining their lines so a page boundary cannot hide a sibling item.
     query = (
         select(
@@ -96,7 +106,7 @@ def list_user_order_candidates(
         .join(OrderItem, OrderItem.order_id == Order.order_id)
         .join(Sku, Sku.sku_id == OrderItem.sku_id)
         .join(Product, Product.product_id == Sku.product_id)
-        .where(Order.order_id.in_(orders.order_by(*ordering).limit(limit)))
+        .where(Order.order_id.in_(page))
         .order_by(*ordering, OrderItem.item_id)
     )
     return read_views(session, query, OrderCandidateDTO)

@@ -31,6 +31,7 @@ from shoppilot.contracts.guardrail import (
 )
 from shoppilot.contracts.multi_agent import SubtaskSlot
 from shoppilot.contracts.policy import RefundQuote
+from shoppilot.contracts.task_stack import EntityBinding
 from shoppilot.contracts.tool_scope import domain_tool_names
 from shoppilot.contracts.tools import ToolResult
 from shoppilot.guardrails.audit import record_guardrail_audit
@@ -52,6 +53,8 @@ _CHECKPOINT_FIELDS = {
     "refund_quote",
     "cancel_confirmation",
     "registration",
+    "active_binding",
+    "pending_disambiguation",
 }
 
 
@@ -69,10 +72,30 @@ class ToolGuardContext(ReadModel):
     session_write_count: Annotated[StrictInt, Field(ge=0)] = 0
     refund_quote: RefundQuote | None = None
     confirmation_snapshot: ConfirmationSnapshot | None = None
+    active_binding: EntityBinding | None = None
+    pending_disambiguation: StrictBool = False
+
+    def framed(self) -> Self:
+        """Restore a task-frame binding saved on the slot before a prepare or commit."""
+        slot = self.slot
+        if slot is None:
+            return self
+        saved = slot.domain_state
+        updates: dict[str, object] = {}
+        if self.active_binding is None and "active_binding" in saved:
+            updates["active_binding"] = EntityBinding.model_validate(saved["active_binding"])
+        if not self.pending_disambiguation and saved.get("pending_disambiguation") is True:
+            updates["pending_disambiguation"] = True
+        return self.model_copy(update=updates) if updates else self
 
     def pending_slot(self, proposal: dict[str, JsonValue]) -> SubtaskSlot:
         assert self.slot is not None
-        facts = self.model_dump(mode="json", include=_CHECKPOINT_FIELDS)
+        include = set(_CHECKPOINT_FIELDS)
+        if self.active_binding is None:
+            include.remove("active_binding")
+        if not self.pending_disambiguation:
+            include.remove("pending_disambiguation")
+        facts = self.model_dump(mode="json", include=include)
         return self.slot.model_copy(
             update={
                 "domain_state": {**self.slot.domain_state, **facts, "pending_proposal": proposal}
@@ -128,6 +151,9 @@ _STALE = _Refusal("tool.quote_version", "UNCONFIRMED_WRITE", code=ErrorCode.VERS
 _CONFLICT = _Refusal(
     "tool.receipt_conflict", "UNCONFIRMED_WRITE", code=ErrorCode.IDEMPOTENCY_CONFLICT
 )
+_BINDING = _Refusal(
+    "tool.entity_binding", "ENTITY_BINDING_MISMATCH", code=ErrorCode.ENTITY_BINDING_MISMATCH
+)
 
 type CashProposal = ReturnProposal | RefundOnlyProposal
 type WriteProposal = AddressProposal | ExchangeProposal | CashProposal
@@ -152,6 +178,32 @@ def _parse(tool: ToolDefinition, wire: str, scoped: bool) -> ReadModel:
     if tool.name == "update_shipping_address":
         return AddressProposal.model_validate_json(wire, strict=True)
     return tool.args_schema.model_validate_json(wire, strict=True)
+
+
+def _frame_armed(state: ToolGuardContext) -> bool:
+    # V05 slots carry no entity binding. Arm only for a real task frame: an explicit
+    # binding or an open disambiguation card, including values restored from its checkpoint.
+    return state.pending_disambiguation or state.active_binding is not None
+
+
+def _binding_lock(tool: str, args: ReadModel, state: ToolGuardContext) -> _Refusal | None:
+    if not _frame_armed(state):
+        return None
+    binding = state.active_binding
+    order_id = getattr(args, "order_id", None)
+    item_id = getattr(args, "item_id", None)
+    mismatched_item = tool == "create_after_sales_request" and (
+        binding is None or binding.item_id is None or item_id != binding.item_id
+    )
+    if (
+        state.pending_disambiguation
+        or binding is None
+        or binding.order_id is None
+        or order_id != binding.order_id
+        or mismatched_item
+    ):
+        return _BINDING
+    return None
 
 
 def _accessible(args: ReadModel, ctx: ToolContext, actor: str) -> bool:
@@ -413,6 +465,10 @@ class ToolGuardrailMiddleware:
             return _OWNER
         if tool.risk_level == "read":
             return None
+        # After ownership is known and before quota or confirmation can authorize the write.
+        locked = _binding_lock(tool.name, args, state)
+        if locked is not None:
+            return locked
         if state.slot is not None and isinstance(args, (CancelProposal, RegistrationProposal)):
             return self._scoped_check(tool.name, args, ctx, state)
         if not isinstance(
