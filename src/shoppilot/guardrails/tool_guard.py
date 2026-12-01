@@ -17,6 +17,7 @@ from shoppilot.contracts.confirmation import (
     ReturnProposal,
     build_idempotency_key,
     confirmation_business_args,
+    max_claim_shipping_refund,
 )
 from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
 from shoppilot.contracts.fsm import AfterSalesIntent, ConfirmationSnapshot, FsmState
@@ -94,8 +95,8 @@ def _parse(tool: ToolDefinition, wire: str) -> ReadModel:
 
 
 def _accessible(args: ReadModel, ctx: ToolContext, actor: str) -> bool:
-    if isinstance(args, UserArgs):
-        return args.user_id == actor
+    if isinstance(args, UserArgs) and args.user_id != actor:
+        return False
     if isinstance(args, OrderArgs):
         return order_accessible_to(ctx.session, actor, args.order_id, args.bound_items())
     if isinstance(args, AddressProposal):
@@ -155,10 +156,8 @@ def _cash_limit(args: CashProposal, ctx: ToolContext, state: ToolGuardContext) -
         return _EXPIRED
     except ShopPilotDomainError as exc:
         return _STALE if exc.error_code == ErrorCode.VERSION_CONFLICT else _CONFIRM
-    if (
-        args.refund_cents > quote.max_refundable_cents
-        or args.shipping_refund_cents > quote.shipping_refund_cents
-    ):
+    freight_limit = max_claim_shipping_refund(args.after_sales_type, args.refund_cents, quote)
+    if args.refund_cents > quote.max_refundable_cents or args.shipping_refund_cents > freight_limit:
         return _AMOUNT
     order = get_order_detail(ctx.session, args.order_id)
     if order is None:

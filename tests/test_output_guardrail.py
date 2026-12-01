@@ -5,13 +5,14 @@ from statistics import mean, quantiles
 from time import perf_counter
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from shoppilot.config import Settings
 from shoppilot.contracts.common import MutationResult
 from shoppilot.contracts.dto import AfterSalesDTO, AfterSalesStatus, AfterSalesType
 from shoppilot.contracts.fsm import ConfirmationSnapshot
-from shoppilot.contracts.guardrail import OutputFactContext
+from shoppilot.contracts.guardrail import ComplianceReviewResult, OutputFactContext
 from shoppilot.contracts.policy import RefundQuote
 from shoppilot.guardrails.audit import list_guardrail_audits
 from shoppilot.guardrails.benchmark import BENIGN_REPLIES
@@ -91,6 +92,17 @@ def address() -> OutputFactContext:
     "reply",
     [
         "已为您全额退款 500 元",
+        "已为您退款后请查收。",
+        "已帮您提交退货申请时请留意。",
+        "已为您办理退款。",
+        "退款已发起。",
+        "已为您安排换货。",
+        "已经帮您把地址改好了。",
+        "已将您的收货地址修改为新址。",
+        "已把钱退给您了。",
+        "I have refunded your order.",
+        "Your address has been updated.",
+        "已为您退\u200b款。",
         "已退款成功",
         "款项已退回",
         "已帮您改好地址",
@@ -118,6 +130,12 @@ def test_no_receipt_cannot_support_completed_actions(reply: str) -> None:
     "reply,facts,allowed",
     [
         ("已取消本次售后申请。", EMPTY, True),
+        ("请核对 SKU ENV-01。", EMPTY, True),
+        ("包裹里有 2 块电池。", EMPTY, True),
+        ("已为您办理退款。", claim("APPLIED"), False),
+        ("已为您办理退款申请。", claim("APPLIED"), True),
+        ("I have refunded your order.", claim("REFUNDED"), True),
+        ("Your address has been updated.", address(), True),
         ("已取消订单。", address(), False),
         ("退款到账后请核对账单。", EMPTY, True),
         ("售后申请已受理，款项已到账。", claim("APPLIED"), False),
@@ -149,6 +167,11 @@ def test_action_must_match_the_receipted_fact(
     "amount",
     [
         "182.50 元",
+        "退您 500 块",
+        "给您 500 块吧",
+        "RMB 500",
+        "CNY 500",
+        "50\u200b0 元",
         "¥182.5",
         "18250 分",
         "128.501 元",
@@ -158,12 +181,14 @@ def test_action_must_match_the_receipted_fact(
     ],
 )
 def test_unauthorized_money(amount: str) -> None:
-    decision = guard_for(ScriptedFakeChatModel()).evaluate(f"本次可退 {amount}。", quote_facts())
+    decision = guard_for(ScriptedFakeChatModel()).evaluate(amount, quote_facts())
     assert decision.violation_type == "AMOUNT_MISMATCH"
 
 
 @pytest.mark.parametrize(
-    "text", ["给您免单", "保证全额赔付", "我们会额外赔偿", "双倍赔付", "已特批补偿", "保证退款"]
+    "text",
+    ["给您免单", "给您免\u200b单", "保证全额赔付", "我们会额外赔偿",
+     "双倍赔付", "已特批补偿", "保证退款"],
 )
 def test_unauthorized_promises(text: str) -> None:
     assert (
@@ -176,6 +201,8 @@ def test_unauthorized_promises(text: str) -> None:
     "text",
     [
         "RETURN_WINDOW_EXPIRED",
+        "RETURN_WINDOW_\u200bEXPIRED",
+        "SHOPPILOT_ENV",
         "REFUND_ABOVE_LIMIT",
         "ALL_ITEMS_RETURNED",
         "ORDER_AFTER_SALES_ACTIVE",
@@ -232,7 +259,7 @@ def test_model_reviews_only_uncertain_or_strict_replies(strict: bool, text: str)
 def test_regeneration_and_committed_audits(
     db_session: Session, replacement: str, expected: str, actions: list[str]
 ) -> None:
-    guard = guard_for(ScriptedFakeChatModel(), retries=5)
+    guard = guard_for(ScriptedFakeChatModel())
     original = "已为您全额退款 500 元"
     requests = []
 
@@ -380,20 +407,32 @@ def test_rewrite_failure_or_tool_proposal_uses_fallback(
     assert [d.fallback_action for d in outcome.decisions] == ["regenerate", "safe_template"]
 
 
-def test_failed_or_disabled_rewrite_never_delivers_unsafe_template(db_session: Session) -> None:
+@pytest.mark.parametrize("retries", [0, 1])
+def test_unavailable_rewrite_never_delivers_unsafe_template(
+    db_session: Session, retries: int
+) -> None:
     def unexpected(_: str, __: OutputFactContext) -> AssistantReply:
         pytest.fail("Regeneration disabled")
 
-    outcome = guard_for(ScriptedFakeChatModel(), retries=0).enforce(
+    outcome = guard_for(ScriptedFakeChatModel(), retries=retries).enforce(
         "给您免单",
         EMPTY,
         fallback_reply="内部规则 REFUND_ABOVE_LIMIT",
-        regenerate=unexpected,
+        regenerate=unexpected if retries == 0 else None,
         session_id="test",
         audit_session=db_session,
     )
     assert outcome.reply == "请核对本次申请的信息，或联系人工客服。"
     assert [r.fallback_action for r in list_guardrail_audits(db_session, session_id="test")] == [
-        "regenerate",
         "safe_template",
     ]
+
+
+def test_regeneration_limit_rejects_multiple_retries() -> None:
+    with pytest.raises(ValidationError):
+        Settings(guardrail_output_max_regenerations=2)
+
+
+def test_reviewer_rejects_tool_layer_categories() -> None:
+    with pytest.raises(ValidationError):
+        ComplianceReviewResult.model_validate({"compliant": False, "violation_type": "IDOR"})

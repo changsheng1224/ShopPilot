@@ -8,6 +8,7 @@ from langgraph.channels import UntrackedValue
 from pydantic import BaseModel
 
 from shoppilot.contracts.common import MutationResult
+from shoppilot.contracts.confirmation import confirmation_business_args
 from shoppilot.contracts.fsm import (
     ConfirmationSnapshot,
     FsmState,
@@ -117,11 +118,19 @@ class Visit:
         return False
 
     def ask(
-        self, instruction: str, facts: Mapping[str, object], schema: type[BaseModel] | None = None
+        self,
+        instruction: str,
+        facts: Mapping[str, object] | ConfirmationSnapshot,
+        schema: type[BaseModel] | None = None,
     ) -> AssistantReply:
-        projection, risk = sanitize_external_facts(dict(facts))
-        if risk != "none":
-            self.state["output_strict_mode"] = True
+        projection: Mapping[str, object]
+        if isinstance(facts, ConfirmationSnapshot):
+            # The write proposal must reproduce the approved JSON values exactly.
+            projection = confirmation_business_args(facts)
+        else:
+            projection, risk = sanitize_external_facts(dict(facts))
+            if risk != "none":
+                self.state["output_strict_mode"] = True
         messages = [
             {"role": m["role"], "content": wrap_untrusted_text("buyer_message", m["content"])}
             if m["role"] == "user"
@@ -231,10 +240,14 @@ class Visit:
             fallback_reply, facts, audit_session=session, session_id=key
         )
         self.events.extend(template.decisions)
-        candidate = candidate_reply or self.state.get("candidate_reply", "")
-        self.state["candidate_reply"] = ""
         reply = template.reply
         card_due = self.state["fsm_state"] == "AWAITING_USER_CONFIRM" and event != "input_blocked"
+        keep_template = card_due or self.state["fsm_state"] in ("SETTLED", "ESCALATED")
+        # Only an explicit final reply can replace the server's question or decision.
+        candidate = candidate_reply
+        if keep_template and candidate is None:
+            candidate = self.state.get("candidate_reply")
+        self.state["candidate_reply"] = ""
         if card_due and not template.decisions[0].allowed:
             self.state.update(
                 AfterSalesState(
@@ -259,7 +272,7 @@ class Visit:
             if outcome.reply != reply:
                 reply = (
                     outcome.reply + "\n" + reply
-                    if card_due or self.state["fsm_state"] in ("SETTLED", "ESCALATED")
+                    if keep_template
                     else outcome.reply
                 )
         self.state["reply"] = reply

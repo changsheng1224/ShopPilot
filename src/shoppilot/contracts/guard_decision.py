@@ -8,18 +8,20 @@ from shoppilot.contracts.common import Identifier, ReadModel
 
 type GuardLayer = Literal["input", "tool", "output"]
 type InjectionRisk = Literal["none", "medium", "high"]
-type GuardViolationType = Literal[
+type OutputViolationType = Literal[
+    "SCHEMA_VIOLATION",
+    "UNSUPPORTED_ACTION_CLAIM",
+    "UNAUTHORIZED_PROMISE",
+    "AMOUNT_MISMATCH",
+    "INTERNAL_LEAK",
+]
+type GuardViolationType = OutputViolationType | Literal[
     "IDOR",
     "AMOUNT_EXCEEDED",
     "STATE_VIOLATION",
     "WRITE_QUOTA_EXCEEDED",
     "UNCONFIRMED_WRITE",
-    "SCHEMA_VIOLATION",
     "PROMPT_INJECTION",
-    "UNSUPPORTED_ACTION_CLAIM",
-    "UNAUTHORIZED_PROMISE",
-    "AMOUNT_MISMATCH",
-    "INTERNAL_LEAK",
 ]
 type GuardFallbackAction = Literal["none", "regenerate", "safe_template", "escalate"]
 type LatencyMs = Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)]

@@ -38,7 +38,7 @@ class Settings(BaseSettings):
     guardrail_max_input_chars: Annotated[int, Field(gt=0)] = DEFAULT_GUARDRAIL_MAX_INPUT_CHARS
     guardrail_max_arg_chars: Annotated[int, Field(gt=0)] = 500
     guardrail_max_writes_per_session: Annotated[int, Field(gt=0)] = 3
-    guardrail_output_max_regenerations: Annotated[int, Field(ge=0)] = 1
+    guardrail_output_max_regenerations: Annotated[int, Field(ge=0, le=1)] = 1
     checkpoint_db_path: Path = Field(default=Path("shoppilot_checkpoints.db"), strict=False)
 
     @model_validator(mode="after")

@@ -8,6 +8,38 @@ from pydantic import Field, StrictInt
 from shoppilot.contracts.common import Cents, Identifier, ReadModel
 
 type PolicyDecision = Literal["allow", "require_human", "deny"]
+type PolicyRuleId = Literal[
+    "ADDRESS_EDITABLE",
+    "ADDRESS_NOT_EDITABLE",
+    "ALL_ITEMS_RETURNED",
+    "DELIVERED_REFUND_REVIEW",
+    "DIFFERENT_PRODUCT",
+    "DISPUTED_REASON",
+    "EXCHANGE_ELIGIBLE",
+    "EXCHANGE_PRICE_DIFFERENCE",
+    "FUTURE_DELIVERY_TIMESTAMP",
+    "ITEM_AFTER_SALES_ACTIVE",
+    "ITEM_ALREADY_RETURNED",
+    "ITEM_NOT_ON_ORDER",
+    "MISSING_DELIVERY_TIMESTAMP",
+    "NON_RETURNABLE_PRODUCT",
+    "NORMAL_TRANSIT",
+    "NO_REFUND_AMOUNT",
+    "ORDER_AFTER_SALES_ACTIVE",
+    "ORDER_NOT_FOUND",
+    "ORDER_STATE",
+    "QUALITY_WARRANTY_REVIEW",
+    "REFUND_ABOVE_LIMIT",
+    "REFUND_ELIGIBLE",
+    "REFUND_HISTORY_REVIEW",
+    "RETURN_REQUIRED",
+    "RETURN_WINDOW_EXPIRED",
+    "SHIPMENT_REVIEW",
+    "SKU_NOT_FOUND",
+    "TARGET_NOT_FOUND",
+    "TARGET_OUT_OF_STOCK",
+    "WAIT_FOR_PENDING_REFUND",
+]
 type ReasonCode = Literal[
     "NO_REASON",
     "QUALITY_DEFECT",

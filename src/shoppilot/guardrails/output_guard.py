@@ -99,9 +99,7 @@ class OutputComplianceGuard:
         if finding == "review" or (finding is None and fact_context.strict_mode):
             try:
                 review = self._review(candidate_reply, fact_context)
-                if review.compliant != (review.violation_type is None) or (
-                    review.violation_type is not None and review.violation_type not in _GUIDANCE
-                ):
+                if review.compliant != (review.violation_type is None):
                     raise ValueError("Inconsistent output compliance decision.")
                 violation = review.violation_type
                 rule = "output.review"
@@ -171,30 +169,33 @@ class OutputComplianceGuard:
             history.append(rejection)
 
         blocked = candidate_reply
-        if decision.fallback_action == "regenerate":
+        if (
+            decision.fallback_action == "regenerate"
+            and regenerate is not None
+            and self.settings.guardrail_output_max_regenerations == 1
+        ):
             audit(blocked, decision)
-            if regenerate is not None and self.settings.guardrail_output_max_regenerations >= 1:
-                assert decision.violation_type is not None
-                try:
-                    rewrite = regenerate(_GUIDANCE[decision.violation_type], fact_context)
-                except ShopPilotDomainError as exc:
-                    if exc.error_code != ErrorCode.LLM_UNAVAILABLE:
-                        raise
+            assert decision.violation_type is not None
+            try:
+                rewrite = regenerate(_GUIDANCE[decision.violation_type], fact_context)
+            except ShopPilotDomainError as exc:
+                if exc.error_code != ErrorCode.LLM_UNAVAILABLE:
+                    raise
+            else:
+                blocked = rewrite.text
+                if rewrite.tool_calls:
+                    decision = GuardrailDecision(
+                        layer="output",
+                        allowed=False,
+                        rule_id="output.rewrite_tool_call",
+                        violation_type="SCHEMA_VIOLATION",
+                        fallback_action="safe_template",
+                        latency_ms=0,
+                    )
                 else:
-                    blocked = rewrite.text
-                    if rewrite.tool_calls:
-                        decision = GuardrailDecision(
-                            layer="output",
-                            allowed=False,
-                            rule_id="output.rewrite_tool_call",
-                            violation_type="SCHEMA_VIOLATION",
-                            fallback_action="safe_template",
-                            latency_ms=0,
-                        )
-                    else:
-                        decision = self.evaluate(blocked, fact_context)
-                        if decision.allowed:
-                            return OutputGuardOutcome(reply=blocked, decisions=(*history, decision))
+                    decision = self.evaluate(blocked, fact_context)
+                    if decision.allowed:
+                        return OutputGuardOutcome(reply=blocked, decisions=(*history, decision))
 
         audit(blocked, decision.model_copy(update={"fallback_action": "safe_template"}))
         safe = (

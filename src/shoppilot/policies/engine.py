@@ -15,7 +15,7 @@ from shoppilot.contracts.dto import (
     OrderItemDTO,
     SkuDetailDTO,
 )
-from shoppilot.contracts.policy import EligibilityResult, PolicyDecision, ReasonCode
+from shoppilot.contracts.policy import EligibilityResult, PolicyDecision, PolicyRuleId, ReasonCode
 from shoppilot.services.queries_catalog import get_sku_detail
 from shoppilot.services.queries_orders import get_order_detail
 from shoppilot.services.refund_amounts import (
@@ -33,7 +33,7 @@ type Facts = dict[str, object]
 
 
 def _result(
-    decision: PolicyDecision, rule: str, explanation: str, facts: Facts
+    decision: PolicyDecision, rule: PolicyRuleId, explanation: str, facts: Facts
 ) -> EligibilityResult:
     return EligibilityResult(
         eligible=decision == "allow",

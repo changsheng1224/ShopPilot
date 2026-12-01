@@ -27,6 +27,9 @@ from shoppilot.contracts.guard_decision import (
 from shoppilot.contracts.guard_decision import (
     LatencyMs as LatencyMs,
 )
+from shoppilot.contracts.guard_decision import (
+    OutputViolationType as OutputViolationType,
+)
 from shoppilot.contracts.policy import RefundQuote
 
 DEFAULT_GUARDRAIL_MAX_INPUT_CHARS = 2000
@@ -114,7 +117,7 @@ def derive_allowed_amounts_cents(facts: OutputFactContext) -> tuple[Cents, ...]:
 
 class ComplianceReviewResult(ReadModel):
     compliant: StrictBool
-    violation_type: GuardViolationType | None = None
+    violation_type: OutputViolationType | None = None
     reason: str | None = None
 
 
