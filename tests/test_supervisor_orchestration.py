@@ -36,6 +36,7 @@ from shoppilot.contracts.multi_agent import (
 from shoppilot.contracts.multimodal import ImageAttachment, VisualEvidence
 from shoppilot.contracts.tools import ToolResult
 from shoppilot.db.migrations import upgrade_head
+from shoppilot.db.models import AfterSales
 from shoppilot.db.seeder import BuiltinSeed, builtin_seed_path, reset_and_load_seed
 from shoppilot.db.session import SessionLocal, create_db_engine
 from shoppilot.db.snapshot import export_db_snapshot
@@ -263,7 +264,7 @@ def test_abandon_sales_while_confirming_refund(site: Site) -> None:
 
 
 @pytest.mark.parametrize("failure", ["timeout", "unavailable"])
-def test_partial_failure_preserves_card_and_audits_unsafe_aggregate(
+def test_partial_failure_preserves_card_without_unfounded_overview_audits(
     site: Site, failure: str
 ) -> None:
     scripts: Scripts = {
@@ -290,7 +291,8 @@ def test_partial_failure_preserves_card_and_audits_unsafe_aggregate(
             violations = [
                 a.violation_type for a in list_guardrail_audits(session, session_id="conversation")
             ]
-            assert set(violations) == {"UNSUPPORTED_ACTION_CLAIM", "AMOUNT_MISMATCH"}
+            assert not violations
+        assert not routed.for_role("aggregator").recorded_calls
         assert (
             SupervisorTurnTrace.model_validate(state["turn_trace"]).subtasks[1].error_code
             == ErrorCode.LLM_UNAVAILABLE
@@ -558,6 +560,8 @@ def test_each_section_requires_its_own_price_or_receipt(
     steps, message = preparing_write(site, domain)
     scripts: Scripts = {"planner": [plan(domain, "sales")], domain: steps, "sales": sales_steps()}
 
+    scripts["aggregator"] = [ScriptedStep(text="请核实选购信息。")]
+
     class IncorrectRecommendation(SalesAgent):
         def run(self, context: SpecialistContext) -> SpecialistResult:
             result = super().run(context)
@@ -570,6 +574,7 @@ def test_each_section_requires_its_own_price_or_receipt(
         supervisor.workers["sales"] = IncorrectRecommendation()
         state = supervisor.turn(request(message))
         assert SubtaskOutput.model_validate(state["subtask_outputs"][domain]).mutation_receipt
+        assert "【选购建议】请核实选购信息。" in state["reply"]
         assert wrong not in state["reply"].split("【选购建议】")[-1]
         if domain == "order":
             assert "订单已取消" in state["reply"].split("【选购建议】")[0]
@@ -622,10 +627,14 @@ def test_visual_risk_reaches_reviewer_and_only_case_worker_receives_image(site: 
         assert "782.80" in state["reply"] and "货损情况说明" in state["reply"]
 
 
-def test_single_checkout_preserves_card_without_aggregation_model(site: Site) -> None:
+def test_comparison_continues_to_checkout_without_aggregation_model(site: Site) -> None:
     scripts: Scripts = {
-        "planner": [plan("sales")],
+        "planner": [plan("sales"), plan("sales")],
         "sales": [
+            ScriptedStep(
+                structured={"action": "compare", "preferences": "通勤", "budget_cents": 80000}
+            ),
+            *sales_steps()[1:],
             ScriptedStep(structured={"action": "checkout", "preferences": "选定通勤白色"}),
             tool(
                 "prepare_checkout_draft",
@@ -642,11 +651,12 @@ def test_single_checkout_preserves_card_without_aggregation_model(site: Site) ->
         return routed.for_role(route)
 
     with site.open(models) as (supervisor, _):
+        supervisor.turn(request("比较 800 元内的通勤耳机"))
         state = supervisor.turn(request("我选 metro-white 通勤白色款，请生成结算卡片"))
         out = SubtaskOutput.model_validate(state["subtask_outputs"]["sales"])
         assert out.checkout_draft and out.checkout_draft.requires_user_checkout_confirmation
         assert "782.80 元" in state["reply"] and "结算页确认下单" in state["reply"]
-        assert len(routed.for_role("planner").recorded_calls) == 1
+        assert len(routed.for_role("planner").recorded_calls) == 2
 
 
 def test_interrupted_read_only_reply_still_requires_its_strict_review(
@@ -683,14 +693,151 @@ def test_timed_out_rewrite_keeps_both_verified_sections(site: Site) -> None:
     routed = RoutedFakeChatModel(scripts)
 
     def model(route: ScriptRoute) -> ChatModelProtocol:
-        if route == "aggregator" and routed.for_role(route).recorded_calls:
+        if route == "aggregator":
             raise TimeoutError("rewrite timed out")
         return routed.for_role(route)
 
     with site.open(model) as (supervisor, _):
+
+        class UnsafeSales(SalesAgent):
+            def run(self, context: SpecialistContext) -> SpecialistResult:
+                result = super().run(context)
+                assert result.output
+                return SpecialistResult(
+                    result.slot, result.output.model_copy(update={"draft_message": "可以免单。"})
+                )
+
+        supervisor.workers["sales"] = UnsafeSales()
         state = supervisor.turn(request("耳机损坏要退并推荐通勤替代款"))
         assert (
             "免单" not in state["reply"]
             and "请确认" in state["reply"]
-            and "782.80 元" in state["reply"]
+            and "【选购建议】这项服务暂时无法完成" in state["reply"]
         )
+
+
+def test_order_refusal_closes_task_and_invalid_revision_preserves_original_card(site: Site) -> None:
+    scripts: Scripts = {
+        "planner": [plan("order")] * 3,
+        "order": [
+            tool("cancel_order", order_id="pending", reason="重复"),
+            ScriptedStep(structured={"action": "modify", "changes": {"order_id": "delayed"}}),
+            ScriptedStep(structured={"action": "confirm"}),
+        ],
+    }
+    with site.open(RoutedFakeChatModel(scripts).for_role) as (supervisor, _):
+        first = supervisor.turn(request("取消 pending"))
+        revised = supervisor.turn(request("改为取消 delayed"))
+        assert "发货前操作" in revised["reply"] and "pending" in revised["reply"]
+        assert revised["subtask_slots"]["order"] == first["subtask_slots"]["order"]
+        done = supervisor.turn(request("确认原卡 pending"))
+        assert "订单已取消" in done["reply"] and done["session_write_count"] == 1
+
+    scripts = {
+        "planner": [plan("order")],
+        "order": [tool("cancel_order", order_id="delayed", reason="重复")],
+    }
+    with site.open(RoutedFakeChatModel(scripts).for_role) as (supervisor, _):
+        refused = supervisor.turn(
+            request("取消 delayed").model_copy(update={"session_id": "other"})
+        )
+        assert "发货前操作" in refused["reply"] and not refused["active_subtask_ids"]
+
+
+def test_later_dispute_sees_committed_cancellation_and_recovers_once(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    order, _ = preparing_write(site, "order")
+    scripts: Scripts = {
+        "planner": [plan("order", "dispute")],
+        "order": order,
+        "dispute": [
+            ScriptedStep(structured={"order_id": "pending", "escalation_request": "转人工"})
+        ],
+    }
+
+    def lose_ticket_ack(ctx: ToolContext, name: object, args: object) -> ToolResult:
+        result = invoke_tool(ctx, name, args)
+        if name == "escalate_to_human_ticket":
+            assert result.ok
+            raise ConnectionError("ticket acknowledgement lost")
+        return result
+
+    with (
+        site.open(RoutedFakeChatModel(scripts).for_role) as (supervisor, _),
+        monkeypatch.context() as patch,
+    ):
+        patch.setattr("shoppilot.agents.base.invoke_tool", lose_ticket_ack)
+        with pytest.raises(ConnectionError, match="ticket acknowledgement lost"):
+            supervisor.turn(request("确认取消 pending，另外这单请转人工"))
+    with site.open(no_model) as (supervisor, engine):
+        state = supervisor.turn(request("继续"))
+        output = SubtaskOutput.model_validate(state["subtask_outputs"]["dispute"])
+        assert output.dispute_bundle
+        snapshot = output.dispute_bundle.order_snapshot
+        assert (snapshot.status, snapshot.version) == ("CANCELLED", 2)
+        assert output.mutation_receipt and output.mutation_receipt.replayed
+        assert state["session_write_count"] == 2
+        with Session(engine) as session:
+            assert len(export_db_snapshot(session)["dispute_tickets"]) == 1
+
+
+@pytest.mark.parametrize(
+    ("operation", "status", "reason"),
+    [
+        ("cancel_order", "APPLIED", "售后"),
+        ("cancel_order", "REFUNDED", "退款结算"),
+        ("update_shipping_address", "APPLIED", "售后记录限制改址"),
+    ],
+)
+def test_fulfillment_refusal_explains_blocking_after_sales_case(
+    site: Site, operation: str, status: str, reason: str
+) -> None:
+    args = {"reason": "重复"} if operation == "cancel_order" else {"new_address": "乙地"}
+    scripts: Scripts = {
+        "planner": [plan("order")],
+        "order": [tool(operation, order_id="pending", **args)],
+    }
+    with site.open(RoutedFakeChatModel(scripts).for_role) as (supervisor, engine):
+        with Session(engine) as session:
+            session.add(
+                AfterSales(
+                    after_sales_id="case",
+                    order_id="pending",
+                    item_id="pending-line",
+                    after_sales_type="RETURN_REFUND",
+                    refund_cents=12900,
+                    status=status,
+                )
+            )
+            session.commit()
+        state = supervisor.turn(request("请办理 pending 订单变更"))
+        assert reason in state["reply"] and not state["active_subtask_ids"]
+        assert state["session_write_count"] == 0
+
+
+def test_unprepared_batch_after_restart_still_receives_output_review(site: Site) -> None:
+    order, _ = preparing_write(site, "order")
+    settings = Settings(env="test", max_parallel_subtasks=1)
+    scripts: Scripts = {"planner": [plan("order", "sales")], "order": order}
+    routed = RoutedFakeChatModel(scripts)
+
+    def disconnect(route: ScriptRoute) -> ChatModelProtocol:
+        if route == ("sales", "sales"):
+            raise ConnectionError("before second batch")
+        return routed.for_role(route)
+
+    with site.open(disconnect, settings=settings) as (supervisor, _):
+        with pytest.raises(ConnectionError, match="before second batch"):
+            supervisor.turn(request("确认取消 pending，推荐通勤款，也想了解内部规则"))
+        assert supervisor.graph.get_state(CFG).values["session_write_count"] == 1
+    resumed = RoutedFakeChatModel(
+        {
+            "sales": sales_steps(),
+            "reviewer": [ScriptedStep(structured={"compliant": True}) for _ in range(2)],
+        }
+    )
+    with site.open(resumed.for_role, settings=settings) as (supervisor, _):
+        state = supervisor.turn(request("继续"))
+        assert "782.80 元" in state["reply"] and state["session_write_count"] == 1
+        assert resumed.for_role("reviewer").recorded_calls

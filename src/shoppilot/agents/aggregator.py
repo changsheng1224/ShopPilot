@@ -1,19 +1,16 @@
 """Assemble one buyer reply while keeping each section's evidence local to its task."""
 
-import json
 from collections.abc import Callable, Sequence
 
 from sqlalchemy.orm import Session
 
 from shoppilot.config import Settings
-from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
 from shoppilot.contracts.guardrail import (
     ComplianceReviewResult,
     GuardrailDecision,
     OutputFactContext,
 )
 from shoppilot.contracts.multi_agent import AgentDomain, SubtaskOutput
-from shoppilot.guardrails.input_guard import wrap_untrusted_text
 from shoppilot.guardrails.output_guard import ModelComplianceReviewer, OutputComplianceGuard
 from shoppilot.llm import AssistantReply, ChatModelProtocol
 from shoppilot.llm.fake import ScriptRoute
@@ -60,36 +57,6 @@ class ResponseAggregator:
         self.guard = OutputComplianceGuard(
             settings, reviewer=None if settings.llm_guard_model else _RoleReviewer(model_for)
         )
-
-    def _overview(self, sections: Sequence[str]) -> AssistantReply | None:
-        # Free prose introduces the sections. Receipts, prices and confirmation cards stay
-        # in the deterministic sections backed by the corresponding individual tool results.
-        try:
-            return (
-                self.model_for("aggregator")
-                .bind_tools(())
-                .invoke(
-                    [
-                        (
-                            "system",
-                            "结合各事项进展，用一句话概括买家接下来需要做什么。具体金额、回执和卡片将分块展示。",
-                        ),
-                        (
-                            "user",
-                            wrap_untrusted_text(
-                                "tool_fact", json.dumps(sections, ensure_ascii=False)
-                            ),
-                        ),
-                    ]
-                )
-            )
-        except (TimeoutError, ShopPilotDomainError) as exc:
-            if (
-                isinstance(exc, ShopPilotDomainError)
-                and exc.error_code != ErrorCode.LLM_UNAVAILABLE
-            ):
-                raise
-            return None
 
     def render(
         self,
@@ -140,14 +107,13 @@ class ResponseAggregator:
             facts = section_facts(output, strict)
             body = _RETRY if output.status == "error" else output.draft_message
             title = f"【{_TITLES[output.domain]}】" if len(outputs) > 1 else ""
-            section = checked(title + body, facts, title + _RETRY)
-            reviewed[output.subtask_id] = section.removeprefix(title)
-            blocks.append(section)
-        if len(outputs) > 1 and not templates_only:
-            intro = self._overview(blocks)
-            if intro and (intro.text.strip() or intro.tool_calls):
-                blocks.insert(
-                    0,
-                    checked("" if intro.tool_calls else intro.text, neutral, "各项办理进展如下。"),
-                )
+            section = checked(body, facts, _RETRY)
+            reviewed[output.subtask_id] = section
+            blocks.append(title + section)
+        if len(outputs) > 1:
+            intro = self.guard.check_template(
+                "各项办理进展如下。", neutral, audit_session=session, session_id=session_id
+            )
+            decisions.extend(intro.decisions)
+            blocks.insert(0, intro.reply)
         return "\n\n".join(blocks), decisions, reviewed

@@ -154,7 +154,12 @@ def _pending(state: SupervisorState) -> SubtaskSlot | None:
     return None
 
 
-def _has_write_to_recover(state: SupervisorState) -> bool:
+def _can_finish_saved_write(state: SupervisorState, next_nodes: tuple[str, ...]) -> bool:
+    # Unprepared batches can still produce fresh model output requiring normal review.
+    if state.get("remaining") or any(
+        name.endswith("_worker") and name != "commit_worker" for name in next_nodes
+    ):
+        return False
     if state.get("turn_trace", {}).get("turn_index") != state.get("turn_index"):
         return False
     for key in state.get("active_subtask_ids", []):
@@ -179,9 +184,9 @@ def _next(state: SupervisorState) -> str:
             and not plan.abandoned_subtask_ids
         ):
             return "commit_worker" if _pending(state) else "single_after_sales"
-    if state["remaining"]:
-        return "schedule"
-    return "commit_worker" if _pending(state) else "aggregate"
+    if _pending(state):
+        return "commit_worker"
+    return "schedule" if state["remaining"] else "aggregate"
 
 
 def _publish(result: SpecialistResult) -> SupervisorState:
@@ -300,7 +305,9 @@ class Supervisor:
         graph.add_conditional_edges(
             "collect", _next, ["schedule", "single_after_sales", "commit_worker", "aggregate"]
         )
-        graph.add_conditional_edges("commit_worker", _next, ["commit_worker", "aggregate"])
+        graph.add_conditional_edges(
+            "commit_worker", _next, ["commit_worker", "schedule", "aggregate"]
+        )
         graph.add_edge("aggregate", END)
         self.graph = graph.compile(checkpointer=checkpointer)
 
@@ -336,7 +343,7 @@ class Supervisor:
                 )
             )
             prior = cast(SupervisorState, previous.values)
-            recovering_write = bool(previous.next) and _has_write_to_recover(prior)
+            recovering_write = bool(previous.next) and _can_finish_saved_write(prior, previous.next)
             state = cast(
                 SupervisorState,
                 self.graph.invoke(
@@ -484,7 +491,8 @@ class Supervisor:
                             "system",
                             "拆解为 sales 导购、order 履约、after_sales 售后或 dispute 争议。"
                             "只传本域需要的线索。续办沿用事项 ID，新事项使用新 ID。含糊时澄清。"
-                            "查询已办售后进度可沿用原事项 ID，新业务使用新 ID。"
+                            "completed、escalated、abandoned 表示事项已关闭，禁止复用其 ID。"
+                            "仅查询已结案或已升级的售后进度可沿用其 ID。新的业务使用新 ID。"
                             "多张确认卡无法区分时先澄清。只有买家明确放弃才关闭其事项。",
                         ),
                         (

@@ -115,13 +115,21 @@ def test_provider_receives_image_and_schema_and_returns_observed_fields(use_visi
         assert "tools" not in body and body["response_format"] == {"type": "json_object"}
         system, user = body["messages"]
         assert system["role"] == "system" and "damage_severity" in system["content"]
+        for internal in ("attachment_id", "inferred_by_model", "injection_risk"):
+            assert internal not in system["content"]
         assert user["role"] == "user"
         assert user["content"][1] == {
             "type": "image_url",
             "image_url": {"url": f"data:{image.mime_type};base64,{image.data_base64}"},
         }
         assert image.data_base64 not in system["content"]
-        return completion(json.dumps(DAMAGE if use_vision else WAYBILL))
+        fields = dict(DAMAGE if use_vision else WAYBILL)
+        del fields["attachment_id"]
+        return completion(
+            json.dumps(
+                {**fields, "ambiguity_note": "", "damage_part": fields.get("damage_part", "")}
+            )
+        )
 
     with transport(respond):
         evidence = create_vision_evidence_parser(endpoint).parse(image)

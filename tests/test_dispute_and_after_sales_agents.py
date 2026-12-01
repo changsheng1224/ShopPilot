@@ -211,7 +211,7 @@ def test_breach_requires_both_buyers_statements_and_does_not_credit_model_claim(
 ) -> None:
     result = run(
         runner(ctx, slot("dispute", "pending")),
-        "商家承诺当天发货",
+        "商家承诺当天， 发货",
         1,
         intake(kind="merchant_breach", promise="当天发货", actual="仍未发出"),
     )
@@ -221,7 +221,7 @@ def test_breach_requires_both_buyers_statements_and_does_not_credit_model_claim(
     assert (
         done.output
         and done.output.dispute_bundle
-        and "当天发货" in done.output.dispute_bundle.buyer_claim
+        and "当天， 发货" in done.output.dispute_bundle.buyer_claim
     )
     assert "仍未发出" in done.output.dispute_bundle.buyer_claim
     assert done.output.dispute_bundle.shipment_snapshots == ()
@@ -398,7 +398,7 @@ def test_parent_tool_restriction_is_preserved_across_fsm_states(ctx: ToolContext
 def test_missing_type_can_be_sent_for_manual_triage_with_verified_order(ctx: ToolContext) -> None:
     saved = run(
         runner(ctx, slot("dispute", "delivered")),
-        "这单请转人工",
+        "这单请转， 人工",
         1,
         intake(escalation_request="转人工"),
     )
@@ -440,7 +440,7 @@ def test_waybill_must_match_carrier_record_even_when_only_one_shipment(ctx: Tool
     assert waiting.output and waiting.output.structured_facts["missing_evidence"] == [
         "与订单匹配的拒签物流记录"
     ]
-    corrected = image.model_copy(update={"tracking_no": "refused-track"})
+    corrected = image.model_copy(update={"tracking_no": " REFUSED-track ", "carrier": "模拟"})
     ready = run(runner(ctx, waiting.slot), "重新提供清晰面单", 2, intake(), (corrected,))
     assert ready.output is None and ready.slot.domain_state["pending_proposal"]
 

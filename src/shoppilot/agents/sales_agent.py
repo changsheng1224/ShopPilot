@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import JsonValue, TypeAdapter, ValidationError
+from pydantic import JsonValue, StrictBool, TypeAdapter, ValidationError
 
 from shoppilot.agents.base import SpecialistContext, SpecialistResult
 from shoppilot.agents.interaction import SpecialistTurn
@@ -26,6 +26,7 @@ class SalesNeed(ReadModel):
     action: Literal["clarify", "compare", "select", "checkout"]
     preferences: str
     budget_cents: Cents | None = None
+    clear_budget: StrictBool = False
 
 
 def _money(cents: int) -> str:
@@ -62,13 +63,18 @@ class SalesAgent:
             need = turn.decide(
                 "提取当前导购需求，继承之前仍有效的偏好及总预算（分）。缺关键信息用 clarify，"
                 "只想了解对比用 compare，等待买家挑选用 select，明确购买指定商品才用 checkout。"
-                "未提及预算变更时可省略 budget_cents，明确不设预算可填 null。",
+                "未指定新金额时 budget_cents 为 null；仅买家明确取消预算时 clear_budget 为 true。",
                 SalesNeed,
             )
-            if "budget_cents" not in need.model_fields_set:
+            if need.clear_budget:
+                need = need.model_copy(update={"budget_cents": None})
+            elif need.budget_cents is None:
                 previous = context.tools.slot.domain_state.get("budget_cents")
                 need = SalesNeed.model_validate({**need.model_dump(), "budget_cents": previous})
-            state = {**turn.slot.domain_state, **need.model_dump(mode="json", exclude={"action"})}
+            state = {
+                **turn.slot.domain_state,
+                **need.model_dump(mode="json", exclude={"action", "clear_budget"}),
+            }
             if need.action == "clarify":
                 return turn.finish(
                     "awaiting_user", "请补充使用场景、预算或偏好的商品规格。", state=state
@@ -148,6 +154,4 @@ class SalesAgent:
                 state=state,
                 checkout=draft,
             )
-        if need.action in ("select", "checkout"):
-            return turn.finish("awaiting_user", text + "\n您想选择哪个规格？", state=state)
-        return turn.finish("completed", text, state=state)
+        return turn.finish("awaiting_user", text + "\n您想选择哪个规格？", state=state)

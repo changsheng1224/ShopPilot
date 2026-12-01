@@ -15,6 +15,10 @@ class EvidenceRequirements:
     missing: tuple[str, ...]
 
 
+def _tracking_key(number: str) -> str:
+    return "".join(number.split()).casefold()
+
+
 def assess_dispute_evidence(
     kind: DisputeKind | None,
     *,
@@ -41,14 +45,17 @@ def assess_dispute_evidence(
         missing.append("货损情况说明" if kind == "damage" else "拒签情况说明")
     records = [s for s in shipments if kind == "damage" or s.status == "refused"]
     if tracking_no:
-        records = [s for s in records if s.tracking_no == tracking_no]
+        records = [s for s in records if _tracking_key(s.tracking_no) == _tracking_key(tracking_no)]
     labels = {
-        (e.tracking_no, e.carrier)
+        _tracking_key(e.tracking_no)
         for e in images
-        if e.kind == "waybill" and not e.needs_human_review and e.injection_risk == "none"
+        if e.kind == "waybill"
+        and e.tracking_no
+        and not e.needs_human_review
+        and e.injection_risk == "none"
     }
     if labels:
-        records = [s for s in records if (s.tracking_no, s.carrier) in labels]
+        records = [s for s in records if _tracking_key(s.tracking_no) in labels]
     if len(records) != 1:
         missing.append("可关联的订单运单号" if kind == "damage" else "与订单匹配的拒签物流记录")
     if kind == "damage":

@@ -55,6 +55,26 @@ def _question(
     return turn.finish("awaiting_user", message, state={"collection": data.model_dump(mode="json")})
 
 
+def _buyer_excerpt(message: str, extracted: str | None) -> str | None:
+    if not extracted:
+        return None
+    if extracted in message and any(ch.isalnum() for ch in extracted):
+        return extracted
+
+    # Ignore pauses and spacing, but retain signs, decimal points and the buyer's actual words.
+    def substantive(ch: str) -> bool:
+        return not ch.isspace() and ch not in "，,、。！？!?；;：:"
+
+    needle = "".join(ch for ch in extracted if substantive(ch))
+    if not any(ch.isalnum() for ch in needle):
+        return None
+    positions = [i for i, ch in enumerate(message) if substantive(ch)]
+    start = "".join(message[i] for i in positions).find(needle)
+    if start < 0:
+        return None
+    return message[positions[start] : positions[start + len(needle) - 1] + 1]
+
+
 def _gather(turn: SpecialistTurn, data: Collection, intake: Intake) -> Collection:
     context = turn.context
     changes = {} if intake.kind and data.kind and intake.kind != data.kind else dict(data.testimony)
@@ -63,8 +83,8 @@ def _gather(turn: SpecialistTurn, data: Collection, intake: Intake) -> Collectio
         ("promise", intake.promise),
         ("actual", intake.actual),
     ):
-        if value and value in context.raw_buyer_message:
-            changes[field] = Testimony(text=value, turn=context.turn_index)
+        if excerpt := _buyer_excerpt(context.raw_buyer_message, value):
+            changes[field] = Testimony(text=excerpt, turn=context.turn_index)
     images = {e.attachment_id: e for e in (*data.images, *context.visual_evidences)}
     for evidence in images.values():
         context.tools.observe_risk(evidence.injection_risk)
@@ -123,8 +143,8 @@ class DisputeAgent:
                     turn, data, "当前争议已关联其他订单，请明确要办理的事项。", "争议订单号"
                 )
             data = _gather(turn, data, intake)
-            direct = bool(
-                intake.escalation_request and intake.escalation_request in context.raw_buyer_message
+            direct = (
+                _buyer_excerpt(context.raw_buyer_message, intake.escalation_request) is not None
             )
             if not data.kind and not direct:
                 return _question(

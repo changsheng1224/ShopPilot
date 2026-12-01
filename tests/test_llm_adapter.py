@@ -76,7 +76,7 @@ def test_openai_requests_and_normalized_replies() -> None:
             assert [m["role"] for m in payload["messages"]] == ["system", "user"]
             assert "原始要求" in payload["messages"][0]["content"]
             assert "action" in payload["messages"][0]["content"]
-            message = {"content": '{"action":"cancel"}'}
+            message = {"content": '```json\n{"action":"cancel"}\n```'}
         return httpx.Response(
             200,
             json={
