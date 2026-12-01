@@ -36,8 +36,28 @@ from shoppilot.contracts.multi_agent import (
     TaskDispatchPlan,
 )
 from shoppilot.contracts.multimodal import EvidenceKind, ImageAttachment, VisualEvidence
+from shoppilot.contracts.task_stack import (
+    DisambiguationCard,
+    DisambiguationOption,
+    EntityBinding,
+    EntityClues,
+    EntryContext,
+    EntryType,
+    TaskFrame,
+    TaskFrameStatus,
+    TaskFrameSummary,
+)
 
 __all__ = [
+    "DisambiguationCard",
+    "DisambiguationOption",
+    "EntityBinding",
+    "EntityClues",
+    "EntryContext",
+    "EntryType",
+    "TaskFrame",
+    "TaskFrameStatus",
+    "TaskFrameSummary",
     "EvidenceKind",
     "ImageAttachment",
     "VisualEvidence",

@@ -117,7 +117,7 @@ def test_sales_clarifies_compares_by_payable_and_returns_checkout_without_order(
         waiting.slot,
         "通勤用，比较降噪款，给我选",
         2,
-        need("select"),
+        need("compare", budget_cents=None),
         step("search_products", query="通勤", max_price_cents=80000),
         step("get_sku_stock_and_price", sku_id="metro-black"),
         basket("calculate_final_price", "metro-white"),
@@ -327,7 +327,8 @@ def test_shipped_order_refuses_fulfillment_changes(ctx: ToolContext, name: str) 
     args = proposals[name]
     before = export_db_snapshot(ctx.session, include_idempotency=True)
     result = run(ctx, start("order"), "帮我办理", 1, step(name, order_id="delayed", **args))
-    assert result.output and result.output.error_code == ErrorCode.INVALID_STATE
+    assert result.output and result.output.status == "completed"
+    assert "发货前操作" in result.output.draft_message
     assert "order_card" not in result.slot.domain_state
     assert before == export_db_snapshot(ctx.session, include_idempotency=True)
 
@@ -408,7 +409,7 @@ def test_search_uses_payable_cap_and_retains_above_list_price_variant(ctx: ToolC
         basket("calculate_final_price", "metro-white"),
         ScriptedStep(),
     )
-    assert result.output and result.output.status == "completed"
+    assert result.output and result.output.status == "awaiting_user"
     assert "白色" in result.output.draft_message and "782.80 元" in result.output.draft_message
 
 
@@ -502,3 +503,44 @@ def test_order_queries_report_authoritative_status_and_reject_other_buyers(
     denied = run(ctx, start("order"), "查单", 1, step("list_user_orders", user_id="member"))
     assert denied.output and denied.output.error_code == ErrorCode.GUARDRAIL_BLOCKED
     assert "list_user_orders" not in denied.output.structured_facts
+
+
+def test_only_explicit_budget_removal_allows_previously_excluded_checkout(ctx: ToolContext) -> None:
+    first = run(ctx, start("sales"), "最多五百元", 1, need("clarify", budget_cents=50000))
+    keep = run(
+        ctx,
+        first.slot,
+        "要白色",
+        2,
+        need("checkout", budget_cents=None),
+        basket("prepare_checkout_draft", "metro-white"),
+    )
+    assert keep.output and keep.output.checkout_draft is None
+    cleared = run(
+        ctx,
+        keep.slot,
+        "取消预算限制，选白色",
+        3,
+        need("checkout", clear_budget=True),
+        basket("prepare_checkout_draft", "metro-white"),
+    )
+    assert cleared.output and cleared.output.checkout_draft
+
+
+def test_unknown_replacement_order_preserves_card_for_next_confirmation(ctx: ToolContext) -> None:
+    card = run(
+        ctx,
+        start("order"),
+        "取消 pending",
+        1,
+        step("cancel_order", order_id="pending", reason="重复"),
+    )
+    revised = run(
+        ctx,
+        card.slot,
+        "改为取消 missing",
+        2,
+        ScriptedStep(structured={"action": "modify", "changes": {"order_id": "missing"}}),
+    )
+    assert revised.output and revised.output.error_code
+    assert revised.slot.domain_state == card.slot.domain_state

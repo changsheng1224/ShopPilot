@@ -77,7 +77,13 @@ class DomainToolRunner:
 
     def prepare(self, call: ToolCallProposal) -> ToolResult | SubtaskSlot:
         """Reads execute here. A checked write is returned to the checkpoint owner."""
-        return self._prepare(call, self.guard)
+        return self._prepare(self._entry_shop(call), self.guard)
+
+    def _entry_shop(self, call: ToolCallProposal) -> ToolCallProposal:
+        shop = self.slot.domain_state.get("entry_shop_id")
+        if call.name != "search_products" or not isinstance(shop, str):
+            return call
+        return call.model_copy(update={"args": {**call.args, "shop_id": shop}})
 
     @property
     def injection_risk(self) -> InjectionRisk:
@@ -188,6 +194,7 @@ class DomainToolRunner:
         return self._prepare(call, guard)
 
     def _prepare(self, call: ToolCallProposal, guard: ToolGuardContext) -> ToolResult | SubtaskSlot:
+        guard = guard.framed()
         if self.remaining == 0:
             guard = guard.model_copy(update={"allowed_tools": frozenset()})
         else:
@@ -215,7 +222,7 @@ class DomainToolRunner:
             self.slot.domain_state.get("pending_proposal"), strict=True
         )
         (tool,) = select_tools(allowed_names=(pending.name,)) or (None,)
-        guard = self.guard
+        guard = self.guard.framed()
         if tool is None or tool.risk_level != "write":
             guard = guard.model_copy(update={"allowed_tools": frozenset()})
         blocked = self.middleware.guard_and_log(pending.name, pending.args, self.context, guard)

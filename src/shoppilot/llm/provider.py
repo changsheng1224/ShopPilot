@@ -39,7 +39,15 @@ class AssistantReply(ReadModel):
     def parse_structured[T: BaseModel](self, schema: type[T]) -> T:
         if self.tool_calls:
             raise ValueError("Handle tool proposals before consuming a structured decision.")
-        return schema.model_validate_json(self.text, strict=True)
+        payload = self.text.strip()
+        lines = payload.splitlines()
+        if (
+            len(lines) >= 3
+            and lines[0].strip().lower() in ("```json", "```")
+            and lines[-1] == "```"
+        ):
+            payload = "\n".join(lines[1:-1])
+        return schema.model_validate_json(payload, strict=True)
 
 
 type Messages = Sequence[MessageLikeRepresentation]

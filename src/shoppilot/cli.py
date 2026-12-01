@@ -10,6 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
 
+from pydantic import ValidationError
 from sqlalchemy import URL
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -20,6 +21,7 @@ from shoppilot.contracts.dto import AfterSalesStatus, SkuDetailDTO
 from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
 from shoppilot.contracts.policy import RefundQuote
 from shoppilot.contracts.pricing import CheckoutDraft
+from shoppilot.contracts.task_stack import EntryContext, EntryType
 from shoppilot.db.migrations import upgrade_head
 from shoppilot.db.seeder import BuiltinSeed, builtin_seed_path, reset_and_load_seed
 from shoppilot.db.session import SessionLocal, create_db_engine
@@ -244,6 +246,41 @@ def _verify_guardrails() -> int:
     return int(report.error is not None)
 
 
+_ENTRY_TYPES: dict[str, EntryType] = {
+    "platform": "platform",
+    "shop": "shop",
+    "product": "product",
+    "order": "order",
+}
+
+
+def entry_context_from(
+    entry_type: str | None,
+    shop_id: str | None,
+    product_id: str | None,
+    sku_id: str | None,
+    order_id: str | None,
+    item_id: str | None,
+) -> EntryContext | None:
+    supplied = (shop_id, product_id, sku_id, order_id, item_id)
+    if entry_type is None and not any(supplied):
+        return None
+    kind = _ENTRY_TYPES.get(entry_type or "")
+    if kind is None:
+        raise ValueError("入口类型与标识不一致。")
+    try:
+        return EntryContext(
+            entry_type=kind,
+            shop_id=shop_id,
+            product_id=product_id,
+            sku_id=sku_id,
+            order_id=order_id,
+            item_id=item_id,
+        )
+    except ValidationError:
+        raise ValueError("入口类型与标识不一致。") from None
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
@@ -253,6 +290,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     chat.add_argument("--user", required=True)
     chat.add_argument("--session")
     chat.add_argument("--scenario", type=Path)
+    chat.add_argument("--entry-type", choices=sorted(_ENTRY_TYPES))
+    chat.add_argument("--shop-id")
+    chat.add_argument("--product-id")
+    chat.add_argument("--sku-id")
+    chat.add_argument("--order-id")
+    chat.add_argument("--item-id")
     chat.add_argument(
         "--model-script",
         type=Path,
@@ -279,6 +322,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.scenario,
                 args.model_script,
                 args.debug_fsm,
+                entry_context_from(
+                    args.entry_type,
+                    args.shop_id,
+                    args.product_id,
+                    args.sku_id,
+                    args.order_id,
+                    args.item_id,
+                ),
                 tuple(args.image),
             )
         except ShopPilotDomainError as exc:

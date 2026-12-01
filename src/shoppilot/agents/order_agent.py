@@ -109,10 +109,14 @@ def _show(
     return _present(turn, card)
 
 
-def _present(turn: SpecialistTurn, card: OrderCard) -> SpecialistResult:
+def _present(turn: SpecialistTurn, card: OrderCard, *, notice: str = "") -> SpecialistResult:
     wire = card.model_dump(mode="json")
     turn.facts["order_card"] = wire
-    return turn.finish("awaiting_user", card.message(), state={"order_card": wire})
+    return turn.finish("awaiting_user", notice + card.message(), state={"order_card": wire})
+
+
+class FulfillmentRefusal(Exception):
+    """A verified order is ineligible for the requested pre-shipment operation."""
 
 
 def _verified_order(
@@ -121,7 +125,7 @@ def _verified_order(
     result = turn.read(_call("get_order_detail", order_id=proposal.order_id))
     order = OrderDetailDTO.model_validate(result.facts)
     if order.status not in ("CREATED", "PAID") or order.shipped_at is not None:
-        raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "该订单当前状态不支持此项发货前操作。")
+        raise FulfillmentRefusal("该订单当前状态不支持此项发货前操作。")
     if isinstance(proposal, AddressProposal):
         result = turn.read(
             _call(
@@ -132,13 +136,11 @@ def _verified_order(
         )
         eligibility = EligibilityResult.model_validate(result.facts)
         if eligibility.decision != "allow":
-            raise ShopPilotDomainError(ErrorCode.INVALID_STATE, eligibility.explanation)
+            raise FulfillmentRefusal(eligibility.explanation)
     elif isinstance(proposal, CancelProposal) and any(
         case.status in ACTIVE_AFTER_SALES_STATUSES or case.settled for case in order.after_sales
     ):
-        raise ShopPilotDomainError(
-            ErrorCode.INVALID_STATE, "订单有处理中或已退款的售后记录，无法取消。"
-        )
+        raise FulfillmentRefusal("该订单存在处理中的售后或退款结算记录，无法取消。")
     turn.slot = turn.slot.model_copy(
         update={"order_id": order.order_id, "order_version": order.version}
     )
@@ -184,7 +186,17 @@ def _resume(turn: SpecialistTurn, card: OrderCard) -> SpecialistResult:
         proposal = AddressProposal(order_id=values["order_id"], new_address=values["new_address"])
     else:
         return turn.finish("awaiting_user", "办理内容已变更，请重新说明订单号与操作。", state={})
-    order = _verified_order(turn, proposal)
+    try:
+        order = _verified_order(turn, proposal)
+    except FulfillmentRefusal as exc:
+        if proposal.order_id == snapshot.order_id:
+            raise
+        return _present(turn, card, notice=f"{exc} 请核对原确认卡。")
+    except ShopPilotDomainError as exc:
+        if proposal.order_id == snapshot.order_id:
+            raise
+        # A failed lookup on the proposed replacement cannot invalidate the original card.
+        return turn.finish("error", "暂时无法核实变更的订单。", error=exc.error_code)
     if changes or order.version != snapshot.order_version:
         return _show(turn, order, proposal)
     turn.slot = turn.slot.model_copy(update={"domain_state": {}})
@@ -215,6 +227,8 @@ def _propose(turn: SpecialistTurn, call: ToolCallProposal) -> SpecialistResult:
     else:
         proposal = RegistrationProposal.model_validate_json(wire, strict=True)
     if turn.slot.order_id and turn.slot.order_id != proposal.order_id:
+        # The guard records the cross-order write; this branch never commits the other order.
+        turn.context.tools.prepare(call)
         return turn.finish("awaiting_user", "办理订单与当前事项不一致，请核实订单号。")
     order = _verified_order(turn, proposal)
     if not isinstance(proposal, RegistrationProposal):
@@ -268,6 +282,8 @@ class OrderAgent:
                 card = OrderCard.model_validate(saved)
                 return _resume(turn, card)
             return self._lookup(turn)
+        except FulfillmentRefusal as exc:
+            return turn.finish("completed", str(exc), state={})
         except ShopPilotDomainError as exc:
             message = (
                 "暂时无法判定本轮办理意图。"

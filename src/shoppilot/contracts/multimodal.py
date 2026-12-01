@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, StrictBool, ValidationInfo, model_validator
+from pydantic import ConfigDict, Field, StrictBool, ValidationInfo, field_validator, model_validator
 
 from shoppilot.contracts.common import Identifier, ReadModel
 from shoppilot.contracts.guard_decision import InjectionRisk
@@ -19,13 +19,9 @@ class ImageAttachment(ReadModel):
     kind_hint: EvidenceKind | None = None
 
 
-class VisualEvidence(ReadModel):
-    attachment_id: Identifier
-    kind: EvidenceKind | None
-    inferred_by_model: Literal[True] = True
+class _ObservationFields(ReadModel):
     confidence: Annotated[float, Field(strict=True, ge=0, le=1, allow_inf_nan=False)]
     needs_human_review: StrictBool
-    injection_risk: InjectionRisk = "none"
     ambiguity_note: Identifier | None = None
     damage_part: Identifier | None = None
     damage_severity: Literal["minor", "moderate", "severe", "unclear"] | None = None
@@ -33,9 +29,38 @@ class VisualEvidence(ReadModel):
     tracking_no: Identifier | None = None
     carrier: Identifier | None = None
 
+
+class VisionObservation(_ObservationFields):
+    model_config = ConfigDict(extra="ignore")
+    kind: EvidenceKind
+
+    @field_validator(
+        "ambiguity_note",
+        "damage_part",
+        "damage_severity",
+        "damage_summary",
+        "tracking_no",
+        "carrier",
+        mode="before",
+    )
     @classmethod
-    def from_model_json(cls, payload: str) -> Self:
-        return cls.model_validate_json(payload, strict=True, context=_MODEL_EXTRACTION)
+    def empty_to_none(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
+
+
+class VisualEvidence(_ObservationFields):
+    attachment_id: Identifier
+    kind: EvidenceKind | None
+    inferred_by_model: Literal[True] = True
+    injection_risk: InjectionRisk = "none"
+
+    @classmethod
+    def from_observation(cls, observation: VisionObservation, attachment_id: str) -> Self:
+        return cls.model_validate(
+            {**observation.model_dump(), "attachment_id": attachment_id},
+            strict=True,
+            context=_MODEL_EXTRACTION,
+        )
 
     @model_validator(mode="after")
     def check_observation(self, info: ValidationInfo) -> Self:

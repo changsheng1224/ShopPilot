@@ -54,6 +54,19 @@ class AfterSalesState(GuardState, total=False):
     requested_shipping: int | None
 
 
+def eligibility_recheck(state: AfterSalesState) -> AfterSalesState:
+    return AfterSalesState(
+        fsm_state="CHECK_ELIGIBILITY",
+        pending_proposal=None,
+        confirmation_snapshot=None,
+        eligibility_result=None,
+        refund_quote=None,
+        user_confirmed=False,
+        refund_cents=state.get("requested_goods"),
+        shipping_refund_cents=state.get("requested_shipping"),
+    )
+
+
 class Visit:
     """Thread-local working copy for one checkpointed node invocation."""
 

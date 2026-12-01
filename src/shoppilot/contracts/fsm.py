@@ -1,10 +1,12 @@
 """Wire and checkpoint contracts shared by the chat runtime and after-sales graph."""
 
-from typing import Annotated, Literal, Self
+from typing import Literal, Self
 
-from pydantic import Field, JsonValue, StrictInt, model_validator
+from pydantic import JsonValue, model_validator
 
 from shoppilot.contracts.common import Cents, Identifier, ReadModel
+from shoppilot.contracts.common import FsmState as FsmState
+from shoppilot.contracts.common import PositiveIndex as PositiveIndex
 from shoppilot.contracts.guard_decision import GuardrailDecision
 from shoppilot.contracts.multi_agent import (
     DisputeEvidenceBundle,
@@ -14,19 +16,10 @@ from shoppilot.contracts.multi_agent import (
 from shoppilot.contracts.multimodal import ImageAttachment
 from shoppilot.contracts.policy import ReasonCode
 from shoppilot.contracts.pricing import CheckoutDraft
+from shoppilot.contracts.task_stack import DisambiguationCard, EntryContext, TaskFrameSummary
 from shoppilot.contracts.tools import ToolResult
 
-type FsmState = Literal[
-    "INIT",
-    "IDENTIFY_ORDER",
-    "CHECK_ELIGIBILITY",
-    "AWAITING_USER_CONFIRM",
-    "EXECUTE_MUTATION",
-    "SETTLED",
-    "ESCALATED",
-]
 type AfterSalesIntent = Literal["RETURN_REFUND", "REFUND_ONLY", "EXCHANGE", "CHANGE_ADDRESS"]
-type PositiveIndex = Annotated[StrictInt, Field(ge=1)]
 
 
 class ConfirmationChanges(ReadModel):
@@ -136,6 +129,7 @@ class ChatRequest(ReadModel):
     user_id: Identifier
     message: Identifier
     attachments: tuple[ImageAttachment, ...] = ()
+    entry_context: EntryContext | None = None
 
 
 class ChatResponse(ReadModel):
@@ -151,3 +145,6 @@ class ChatResponse(ReadModel):
     checkout_drafts: tuple[CheckoutDraft, ...] | None = None
     dispute_bundle: DisputeEvidenceBundle | None = None
     supervisor_trace: SupervisorTurnTrace | None = None
+    active_frame_id: Identifier | None = None
+    task_stack: tuple[TaskFrameSummary, ...] | None = None
+    disambiguation: DisambiguationCard | None = None

@@ -15,14 +15,18 @@ type OutputViolationType = Literal[
     "AMOUNT_MISMATCH",
     "INTERNAL_LEAK",
 ]
-type GuardViolationType = OutputViolationType | Literal[
-    "IDOR",
-    "AMOUNT_EXCEEDED",
-    "STATE_VIOLATION",
-    "WRITE_QUOTA_EXCEEDED",
-    "UNCONFIRMED_WRITE",
-    "PROMPT_INJECTION",
-]
+type GuardViolationType = (
+    OutputViolationType
+    | Literal[
+        "IDOR",
+        "ENTITY_BINDING_MISMATCH",
+        "AMOUNT_EXCEEDED",
+        "STATE_VIOLATION",
+        "WRITE_QUOTA_EXCEEDED",
+        "UNCONFIRMED_WRITE",
+        "PROMPT_INJECTION",
+    ]
+)
 type GuardFallbackAction = Literal["none", "regenerate", "safe_template", "escalate"]
 type LatencyMs = Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)]
 

@@ -1,0 +1,33 @@
+anchor_time: "2026-01-15T12:00:00Z"
+
+users:
+  - {user_id: buyer, name: 林宁, vip_level: regular, default_address: 演练地址甲}
+  - {user_id: member, name: 陈言, vip_level: regular, default_address: 演练地址乙}
+products:
+  - {product_id: buds, shop_id: audio, name: 通勤入耳耳机, category: 耳机, return_policy_tag: seven_day_no_reason}
+  - {product_id: headset, shop_id: audio, name: 头戴降噪耳机, category: 耳机, return_policy_tag: seven_day_no_reason}
+  - {product_id: bank, shop_id: power, name: 便携充电宝, category: 充电宝, return_policy_tag: seven_day_no_reason}
+  - {product_id: cable, shop_id: power, name: 快充数据线, category: 配件, return_policy_tag: seven_day_no_reason}
+skus:
+  - {sku_id: buds-black, product_id: buds, specs: {颜色: 黑色}, price_cents: 12900, available_stock: 8, dispatch_within_hours: 24}
+  - {sku_id: headset-white, product_id: headset, specs: {颜色: 白色}, price_cents: 29900, available_stock: 6, dispatch_within_hours: 24}
+  - {sku_id: bank-blue, product_id: bank, specs: {容量: 10000mAh}, price_cents: 15900, available_stock: 8, dispatch_within_hours: 24}
+  - {sku_id: cable-usbc, product_id: cable, specs: {接口: USB-C}, price_cents: 1900, available_stock: 10, dispatch_within_hours: 24}
+
+orders:
+  - {order_id: earbuds-black, user_id: buyer, shop_id: audio, status: DELIVERED, paid_cents: 12900, shipping_cents: 0, shipping_address: 演练地址甲, created_days_ago: 5, paid_days_ago: 5, shipped_days_ago: 4, delivered_days_ago: 3}
+  - {order_id: headset-white, user_id: buyer, shop_id: audio, status: DELIVERED, paid_cents: 29900, shipping_cents: 0, shipping_address: 演练地址甲, created_days_ago: 1, paid_days_ago: 1, shipped_days_ago: 1, delivered_days_ago: 0}
+  - {order_id: transit-bank, user_id: buyer, shop_id: power, status: SHIPPED, paid_cents: 15900, shipping_cents: 0, shipping_address: 演练地址甲, paid_days_ago: 3, shipped_days_ago: 2}
+  - {order_id: pending-kit, user_id: buyer, shop_id: power, status: PAID, paid_cents: 17800, shipping_cents: 0, shipping_address: 演练地址甲, paid_days_ago: 0}
+  - {order_id: member-order, user_id: member, shop_id: audio, status: PAID, paid_cents: 12900, shipping_cents: 0, shipping_address: 演练地址乙, paid_days_ago: 0}
+
+order_items:
+  - {item_id: buds-line, order_id: earbuds-black, sku_id: buds-black, qty: 1, unit_price_cents: 12900, paid_cents: 12900}
+  - {item_id: headset-line, order_id: headset-white, sku_id: headset-white, qty: 1, unit_price_cents: 29900, paid_cents: 29900}
+  - {item_id: transit-line, order_id: transit-bank, sku_id: bank-blue, qty: 1, unit_price_cents: 15900, paid_cents: 15900}
+  - {item_id: kit-bank, order_id: pending-kit, sku_id: bank-blue, qty: 1, unit_price_cents: 15900, paid_cents: 15900}
+  - {item_id: kit-cable, order_id: pending-kit, sku_id: cable-usbc, qty: 1, unit_price_cents: 1900, paid_cents: 1900}
+  - {item_id: member-line, order_id: member-order, sku_id: buds-black, qty: 1, unit_price_cents: 12900, paid_cents: 12900}
+
+shipments:
+  - {tracking_no: transit-track, order_id: transit-bank, carrier: 模拟物流, status: in_transit, anomaly: none, events: [{occurred_at: "2026-01-14T12:00:00Z", description: 包裹已到达转运中心}]}

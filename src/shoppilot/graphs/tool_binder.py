@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from shoppilot.contracts.errors import ErrorCode
 from shoppilot.contracts.fsm import AfterSalesIntent, ConfirmationSnapshot, FsmState
 from shoppilot.contracts.policy import RefundQuote
+from shoppilot.contracts.task_stack import EntityBinding
 from shoppilot.contracts.tool_scope import STATE_ALLOWED_TOOLS as STATE_ALLOWED_TOOLS
 from shoppilot.contracts.tool_scope import state_tool_names
 from shoppilot.contracts.tools import ToolResult
@@ -122,6 +123,7 @@ class StateToolBinder:
             else None
         )
         card, quote = state.get("confirmation_snapshot"), state.get("refund_quote")
+        raw_binding = state.get("active_binding")
         guard = ToolGuardContext(
             session_id=state["session_id"],
             actor_user_id=state.get("user_id"),
@@ -133,6 +135,10 @@ class StateToolBinder:
             session_write_count=state.get("session_write_count", 0),
             confirmation_snapshot=ConfirmationSnapshot.model_validate(card) if card else None,
             refund_quote=RefundQuote.model_validate(quote) if quote else None,
+            active_binding=EntityBinding.model_validate(raw_binding)
+            if isinstance(raw_binding, dict)
+            else None,
+            pending_disambiguation=state.get("pending_disambiguation") is True,
         )
         blocked = middleware.guard_and_log(
             name,

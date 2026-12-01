@@ -4,15 +4,16 @@ from typing import Annotated, Literal, Self
 
 from pydantic import Field, JsonValue, StrictInt, model_validator
 
+from shoppilot.contracts.common import AgentDomain as AgentDomain
 from shoppilot.contracts.common import Cents, Identifier, MutationResult, ReadModel
 from shoppilot.contracts.dto import OrderDetailDTO, ShipmentDTO
 from shoppilot.contracts.errors import ErrorCode
 from shoppilot.contracts.guard_decision import GuardrailDecision
 from shoppilot.contracts.multimodal import VisualEvidence
 from shoppilot.contracts.pricing import CheckoutDraft
+from shoppilot.contracts.task_stack import EntityClues
 from shoppilot.contracts.tools import ToolResult
 
-type AgentDomain = Literal["sales", "order", "after_sales", "dispute"]
 type SubtaskStatus = Literal[
     "active", "completed", "awaiting_user", "escalated", "abandoned", "error"
 ]
@@ -22,11 +23,20 @@ class SubtaskSpec(ReadModel):
     subtask_id: Identifier
     domain: AgentDomain
     goal: Identifier
+    entity_clues: EntityClues | None = None
     shared_facts: dict[str, JsonValue] = Field(default_factory=dict)
 
 
 class TaskDispatchPlan(ReadModel):
-    action: Literal["clarify", "dispatch", "abandon_subtask"]
+    action: Literal[
+        "clarify",
+        "dispatch",
+        "continue",
+        "interrupt_push",
+        "resume_frame",
+        "abandon_subtask",
+        "close_frame",
+    ]
     clarification_question: Identifier | None = None
     subtasks: tuple[SubtaskSpec, ...] = ()
     abandoned_subtask_ids: tuple[Identifier, ...] = ()
@@ -41,12 +51,15 @@ class TaskDispatchPlan(ReadModel):
             or set(ids).intersection(closed)
         ):
             raise ValueError("Each task has one disposition in a plan.")
+        question = self.clarification_question
         if self.action == "clarify":
-            valid = self.clarification_question is not None and not ids and not closed
-        elif self.action == "dispatch":
-            valid = bool(ids) and not closed and self.clarification_question is None
+            valid = question is not None and not ids and not closed
+        elif self.action in ("dispatch", "continue"):
+            valid = bool(ids) and not closed and question is None
+        elif self.action in ("interrupt_push", "resume_frame"):
+            valid = len(ids) == 1 and not closed and question is None
         else:
-            valid = bool(closed) and self.clarification_question is None
+            valid = bool(closed) and question is None
         if not valid:
             raise ValueError("Dispatch action and payload disagree.")
         return self
