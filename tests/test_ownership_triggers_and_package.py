@@ -8,6 +8,7 @@ import pytest
 from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
+from test_tool_guardrail import CLAIM, DETAIL, args, confirmed, read_context
 
 from shoppilot.config import Settings
 from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
@@ -32,7 +33,6 @@ from shoppilot.handoff.triggers import evaluate_handoff_trigger
 from shoppilot.llm.provider import AssistantReply, ChatModelProtocol, Messages, ToolSpec
 from shoppilot.services.queries_orders import get_order_detail
 from shoppilot.tools import ToolContext
-from tests.test_tool_guardrail import CLAIM, DETAIL, args, confirmed, read_context
 
 
 class ScriptedAdvisor:

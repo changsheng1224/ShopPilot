@@ -58,7 +58,7 @@ class ScriptedFakeChatModel:
         return AssistantReply(text=text, tool_calls=step.tool_calls)
 
 
-type ModelRole = AgentDomain | Literal["planner", "aggregator", "reviewer"]
+type ModelRole = AgentDomain | Literal["planner", "aggregator", "reviewer", "handoff"]
 type ScriptRoute = ModelRole | tuple[AgentDomain, str]
 
 

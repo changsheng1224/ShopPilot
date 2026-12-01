@@ -6,7 +6,7 @@ from uuid import uuid4
 from sqlalchemy import ColumnElement, func, or_, select, update
 from sqlalchemy.orm import Session
 
-from shoppilot.contracts.common import MutationResult
+from shoppilot.contracts.common import Cents, Identifier, MutationResult, ReadModel
 from shoppilot.contracts.config import PolicyConfig, load_policy_config
 from shoppilot.contracts.dto import (
     ACTIVE_AFTER_SALES_STATUSES,
@@ -37,6 +37,18 @@ from shoppilot.services.refund_amounts import (
     single_item_refundable_cents,
     unresolved_cash_lines,
 )
+
+
+class HumanApprovalOverride(ReadModel):
+    """Desk-only waiver for the automatic refund ceiling.
+
+    The AI tool schema has no field for this value. Price conservation stays in force.
+    """
+
+    human_agent_id: Identifier
+    approval_id: Identifier
+    approved_refund_cents: Cents
+
 
 _VALID_REASON_CODES = frozenset(
     {
@@ -333,6 +345,7 @@ def create_after_sales_request(
     recheck: Callable[[], None] | None = None,
     quote_confirmation: dict[str, object] | None = None,
     policy: PolicyConfig | None = None,
+    human_approval: HumanApprovalOverride | None = None,
 ) -> MutationResult:
     def action() -> MutationResult:
         _require_text(order_id, item_id, reason)
@@ -382,10 +395,16 @@ def create_after_sales_request(
         detail = get_order_detail(session, order_id)
         assert detail is not None  # The caller holds the existing order's write lock.
         config = policy or load_policy_config()
-        if after_sales_type != "EXCHANGE" and (
+        over_auto_limit = after_sales_type != "EXCHANGE" and (
             order_goods_exposure(detail) + refund_cents > config.auto_refund_max_cents
-        ):
+        )
+        if over_auto_limit and human_approval is None:
             raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "REFUND_ABOVE_LIMIT")
+        if (
+            human_approval is not None
+            and human_approval.approved_refund_cents != refund_cents
+        ):
+            raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "人工审批金额与提交金额不一致。")
         full_line = _full_line_request(
             session,
             detail,

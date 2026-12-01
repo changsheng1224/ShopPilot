@@ -8,7 +8,7 @@ from fastapi import FastAPI
 
 from shoppilot.agents.aggregator import ModelFor
 from shoppilot.api.error_handlers import register_error_handlers
-from shoppilot.api.routes import chat, debug, health
+from shoppilot.api.routes import agent_desk, chat, debug, health
 from shoppilot.config import Settings
 from shoppilot.contracts.common import ApiErrorResponse
 from shoppilot.db.session import SessionLocal, create_db_engine
@@ -63,4 +63,5 @@ def create_app(
     app.include_router(health.router)
     app.include_router(debug.router)
     app.include_router(chat.router)
+    app.include_router(agent_desk.router)
     return app

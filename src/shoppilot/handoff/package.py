@@ -56,6 +56,7 @@ def build_and_save_handoff_package(
     visual_evidence: tuple[VisualEvidence, ...] = (),
     dispute_evidence: tuple[DisputeEvidenceBundle, ...] = (),
     model: ChatModelProtocol | None = None,
+    pending_decision: JsonValue | None = None,
 ) -> HandoffPackage:
     row = session.get(SupportSession, session_id)
     if row is None:
@@ -81,7 +82,9 @@ def build_and_save_handoff_package(
         ),
         policy_hits=trigger.policy_hits,
         evidence_items=_evidence(visual_evidence, dispute_evidence, messages, row.user_id),
-        pending_decision=trigger.pending_decision_summary,
+        pending_decision=(
+            trigger.pending_decision_summary if pending_decision is None else pending_decision
+        ),
         suggested_actions=suggestions,
         deterministic_fallback=fallback,
         created_at=datetime.now(UTC),

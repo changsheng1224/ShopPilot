@@ -320,13 +320,15 @@ def test_previous_refund_counts_toward_manual_review(db_session: Session, config
         db_session.rollback()
         result = chat(web, "再申请赔付 100.01 元", "subsequent")
         assert result.fsm_state == "ESCALATED" and result.trace
+        assert result.ownership_state == "PENDING_HANDOFF" and result.handoff_id
         (node,) = (n for n in result.trace.nodes if n.event == "require_human")
         decision = node.calls[0].result.facts
         assert decision["policy_rule_id"] == "REFUND_ABOVE_LIMIT"
         facts = decision["facts"]
         assert isinstance(facts, dict) and facts["cumulative_goods_cents"] == 20001
         followup = chat(web, "进度如何", "subsequent")
-        assert followup.reply == result.reply and followup.allowed_tools == ()
+        assert followup.ownership_state == "PENDING_HANDOFF"
+        assert "记下" in followup.reply and followup.trace is None
         assert (
             diff_db_snapshots(before, export_db_snapshot(db_session, include_idempotency=True))
             == {}
