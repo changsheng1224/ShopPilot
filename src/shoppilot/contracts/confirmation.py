@@ -2,13 +2,43 @@
 
 import hashlib
 import json
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import Field, JsonValue
+from pydantic import Field, JsonValue, model_validator
 
 from shoppilot.contracts.common import Cents, Identifier, ReadModel
 from shoppilot.contracts.fsm import AfterSalesIntent, ConfirmationSnapshot
 from shoppilot.contracts.policy import ReasonCode, RefundQuote
+
+
+class CancelConfirmationSnapshot(ReadModel):
+    session_id: Identifier
+    subtask_id: Identifier
+    order_id: Identifier
+    order_version: Annotated[int, Field(strict=True, gt=0)]
+    reason: Identifier
+    confirm_turn_id: Annotated[int, Field(strict=True, gt=0)] | None = None
+
+
+class TicketRegistration(ReadModel):
+    """Registration authorized by the specialist from buyer intent and verified evidence."""
+
+    session_id: Identifier
+    subtask_id: Identifier
+    order_id: Identifier
+    user_id: Identifier
+    basis: Literal["complete_evidence", "buyer_escalation", "buyer_expedite"]
+    category: Identifier
+    summary: Identifier
+    evidence_refs: tuple[Identifier, ...]
+
+    @model_validator(mode="after")
+    def check_basis(self) -> Self:
+        if (self.basis == "buyer_expedite") != (self.category == "expedite_shipment"):
+            raise ValueError("Ticket category and registration basis disagree.")
+        if self.basis == "complete_evidence" and not self.evidence_refs:
+            raise ValueError("A complete evidence bundle requires evidence references.")
+        return self
 
 
 class AddressProposal(ReadModel):

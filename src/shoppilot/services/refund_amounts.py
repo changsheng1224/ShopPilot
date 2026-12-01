@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from shoppilot.contracts.config import PolicyConfig
 from shoppilot.contracts.dto import ACTIVE_AFTER_SALES_STATUSES, AppliedPromotionDTO, OrderDetailDTO
 from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
-from shoppilot.contracts.policy import RefundBreakdownLine
+from shoppilot.contracts.policy import PolicyRuleId, RefundBreakdownLine
 from shoppilot.services.queries_catalog import get_sku_detail
 
 
@@ -99,7 +99,7 @@ def order_goods_exposure(order: OrderDetailDTO) -> int:
     )
 
 
-def address_refund_rule(order: OrderDetailDTO) -> str | None:
+def address_refund_rule(order: OrderDetailDTO) -> PolicyRuleId | None:
     if any(case.status in ACTIVE_AFTER_SALES_STATUSES for case in order.after_sales):
         return "ORDER_AFTER_SALES_ACTIVE"
     remaining = {item.item_id for item in order.items} - exited_lines(order)

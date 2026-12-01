@@ -552,11 +552,14 @@ def create_dispute_ticket(
 
     def action() -> MutationResult:
         _require_text(user_id, order_id, category, summary, *refs)
-        owned = session.scalar(
-            select(Order.order_id).where(Order.order_id == order_id, Order.user_id == user_id)
-        )
+        statement = select(Order).where(Order.order_id == order_id, Order.user_id == user_id)
+        if category == "expedite_shipment":
+            statement = statement.with_for_update()
+        owned = session.scalar(statement.execution_options(populate_existing=True))
         if owned is None:
             raise ShopPilotDomainError(ErrorCode.NOT_FOUND, "Order not found for this user.")
+        if category == "expedite_shipment":
+            ensure_order_unshipped(owned)
         ticket_id = uuid4().hex
         session.add(
             DisputeTicket(

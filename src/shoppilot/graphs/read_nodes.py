@@ -33,6 +33,11 @@ def apply_changes(state: AfterSalesState, changes: ConfirmationChanges) -> None:
 
 def close_claim(visit: Visit, message: str, event: str) -> None:
     state = visit.state
+    binding = AfterSalesState(
+        bound_order_id=state.get("bound_order_id"),
+        bound_item_id=state.get("bound_item_id"),
+        bound_order_version=state.get("bound_order_version"),
+    )
     state.update(
         AfterSalesState(
             fsm_state="INIT",
@@ -63,6 +68,8 @@ def close_claim(visit: Visit, message: str, event: str) -> None:
             pending_proposal=None,
         )
     )
+    if visit.draft_only:
+        state.update(binding)
     visit.wait(fallback_reply=message, event=event)
 
 
@@ -77,6 +84,8 @@ def escalate(visit: Visit, info: dict[str, object]) -> None:
 def handle_policy(visit: Visit, decision: EligibilityResult) -> None:
     if decision.decision == "deny":
         close_claim(visit, decision.explanation, "deny")
+        if visit.draft_only:
+            visit.state["eligibility_result"] = decision.model_dump(mode="json")
     elif decision.decision == "require_human":
         escalate(visit, decision.model_dump(mode="json"))
         visit.event = "require_human"
@@ -287,6 +296,8 @@ def read_node(visit: Visit) -> None:
             "messages",
             "user_message",
             "candidate_reply",
+            "visual_evidences",
+            "specialist_subtask_id",
             "session_write_count",
             "injection_risk",
             "output_strict_mode",

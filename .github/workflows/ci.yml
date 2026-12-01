@@ -40,3 +40,6 @@ jobs:
 
       - name: Verify commerce policies
         run: poetry run shoppilot-cli verify-policies
+
+      - name: Verify guardrails
+        run: poetry run shoppilot-cli verify-guardrails

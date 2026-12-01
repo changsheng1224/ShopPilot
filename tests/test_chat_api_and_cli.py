@@ -11,8 +11,9 @@ from threading import Barrier, Event
 
 import pytest
 from fastapi.testclient import TestClient
-from pydantic import BaseModel, TypeAdapter
+from pydantic import BaseModel
 from sqlalchemy.engine import make_url
+from test_after_sales_e2e import case_model, case_script
 
 from shoppilot.api.app import create_app
 from shoppilot.cli import main
@@ -80,9 +81,7 @@ def config(tmp_db_url: str, tmp_path: Path) -> Settings:
 
 
 def test_http_restart_ownership_receipt_and_handle_release(config: Settings) -> None:
-    with TestClient(
-        create_app(config, ScriptedFakeChatModel(script()[:3]), clock=lambda: LATE)
-    ) as web:
+    with TestClient(create_app(config, case_model(script()[:3]), clock=lambda: LATE)) as web:
         assert web.post(RESET, json=SEED).is_success
         assert web.post(CHAT, json={**REQUEST, "message": " "}).status_code == 422
         unknown = web.post(CHAT, json={**REQUEST, "user_id": "missing"})
@@ -104,9 +103,7 @@ def test_http_restart_ownership_receipt_and_handle_release(config: Settings) -> 
         assert datetime.fromisoformat(str(quote.facts["quoted_at"])) == ANCHOR
         foreign = web.post(DEBUG, json={**CONFIRM, "user_id": "member"})
         assert foreign.status_code == 404 and foreign.json() == unknown.json()
-    with TestClient(
-        create_app(config, ScriptedFakeChatModel(script()[3:]), clock=lambda: ANCHOR)
-    ) as web:
+    with TestClient(create_app(config, case_model(script()[3:], 2), clock=lambda: ANCHOR)) as web:
         settled = web.post(CHAT, json=CONFIRM)
         assert settled.is_success and "trace" not in settled.json()
         accepted = ChatResponse.model_validate(settled.json())
@@ -130,7 +127,7 @@ def test_cli_pipe_uses_scenario_time_and_reports_writes(tmp_path: Path, config: 
             ),
         )
     )
-    model_file.write_bytes(TypeAdapter(list[ScriptedStep]).dump_json([blocked, *script()]))
+    model_file.write_bytes(case_script([blocked, *script()], 3))
     result = subprocess.run(
         [
             sys.executable,
@@ -190,7 +187,7 @@ def test_reset_clock_changes_only_after_commit(
     for env in ("test", "prod"):
         app = create_app(
             config.model_copy(update={"env": env}),
-            ScriptedFakeChatModel(script()[:3]),
+            case_model(script()[:3]),
             clock=lambda: LATE,
         )
         with TestClient(app) as web:
@@ -209,7 +206,7 @@ def test_reset_clock_changes_only_after_commit(
     scenario.write_text(
         first.replace("2026-01-15T12:00:00Z", "2026-02-15T12:00:00Z"), encoding="utf-8"
     )
-    app = create_app(config, ScriptedFakeChatModel(script()[:3] * 2), clock=lambda: LATE)
+    app = create_app(config, case_model(script()[:3] * 2, 2), clock=lambda: LATE)
     with TestClient(app, raise_server_exceptions=False) as web:
         assert web.post(RESET, json=SEED).is_success
         monkeypatch.setattr(
@@ -250,8 +247,8 @@ def test_session_lock_serializes_confirmations_across_services(config: Settings)
                 assert release.wait(10)
             return super().invoke(messages, response_schema=response_schema)
 
-    app = create_app(config, HoldConfirmation(script()), clock=lambda: ANCHOR)
-    other = create_app(config, ScriptedFakeChatModel(), clock=lambda: ANCHOR)
+    app = create_app(config, case_model(HoldConfirmation(script()), 2), clock=lambda: ANCHOR)
+    other = create_app(config, case_model([]), clock=lambda: ANCHOR)
     with TestClient(app) as first, TestClient(other) as second, ThreadPoolExecutor(2) as workers:
         assert first.post(RESET, json=SEED).is_success
         assert first.post(CHAT, json=REQUEST).is_success
@@ -288,7 +285,9 @@ def test_distinct_sessions_can_run_at_the_same_time(config: Settings) -> None:
             return super().invoke(messages, response_schema=response_schema)
 
     with TestClient(
-        create_app(config, Rendezvous([ScriptedStep(structured={}) for _ in range(2)]))
+        create_app(
+            config, case_model(Rendezvous([ScriptedStep(structured={}) for _ in range(2)]), 2)
+        )
     ) as web:
         assert web.post(RESET, json=SEED).is_success
         with ThreadPoolExecutor(2) as workers:
@@ -318,7 +317,7 @@ def test_recover_committed_write_after_lost_checkpoint_ack(
 
     monkeypatch.setattr(nodes, "_settle", lose_ack)
     with TestClient(
-        create_app(config, ScriptedFakeChatModel(script())), raise_server_exceptions=False
+        create_app(config, case_model(script(), 2)), raise_server_exceptions=False
     ) as web:
         assert web.post(RESET, json=SEED).is_success
         assert web.post(CHAT, json=REQUEST).is_success
@@ -329,33 +328,34 @@ def test_recover_committed_write_after_lost_checkpoint_ack(
         state = ChatResponse.model_validate(
             web.post(DEBUG, json={**REQUEST, "message": "进度？"}).json()
         )
-        assert state.fsm_state == "SETTLED" and state.trace and state.trace.turn_index == 3
+        assert state.fsm_state == "SETTLED" and state.trace and state.trace.turn_index == 2
         rows = web.get("/api/debug/orders/recent-delivery").json()["after_sales"]
         assert len(rows) == 1 and rows[0]["after_sales_id"] == state.entity_id
     assert len(keys) == 2 and keys[0] == keys[1] and replayed == [False, True]
 
 
 def test_interrupted_first_turn_resumes_for_original_buyer_only(config: Settings) -> None:
-    with TestClient(create_app(config, ScriptedFakeChatModel())) as web:
+    with TestClient(create_app(config, case_model([]))) as web:
         assert web.post(RESET, json=SEED).is_success
         assert web.post(CHAT, json=REQUEST).status_code == 503
     with TestClient(
         create_app(
             config,
-            ScriptedFakeChatModel([ScriptedStep(structured={}), ScriptedStep(structured={})]),
+            case_model([ScriptedStep(structured={}), ScriptedStep(structured={})]),
         )
     ) as web:
         assert web.post(CHAT, json={**REQUEST, "user_id": "member"}).status_code == 404
         resumed = web.post(DEBUG, json=REQUEST)
         assert resumed.is_success, resumed.text
-        assert resumed.json()["trace"]["turn_index"] == 2
+        assert resumed.json()["trace"]["turn_index"] == 1
+        assert web.post(DEBUG, json=REQUEST).json()["trace"]["turn_index"] == 2
 
 
 @pytest.mark.parametrize("interrupted", ["read", "write_proposal", "expired_write"])
 def test_retry_after_model_outage(config: Settings, interrupted: str) -> None:
     steps = script()
     split = 1 if interrupted == "read" else 4
-    with TestClient(create_app(config, ScriptedFakeChatModel(steps[:split]))) as web:
+    with TestClient(create_app(config, case_model(steps[:split], 2))) as web:
         assert web.post(RESET, json=SEED).is_success
         if interrupted != "read":
             assert web.post(CHAT, json=REQUEST).json()["fsm_state"] == "AWAITING_USER_CONFIRM"
@@ -367,7 +367,7 @@ def test_retry_after_model_outage(config: Settings, interrupted: str) -> None:
     if interrupted == "expired_write":
         now += timedelta(hours=1)
         remaining += steps[2:]
-    with TestClient(create_app(config, ScriptedFakeChatModel(remaining), clock=lambda: now)) as web:
+    with TestClient(create_app(config, case_model(remaining), clock=lambda: now)) as web:
         recovered = web.post(DEBUG, json=CONFIRM).json()
         if interrupted != "write_proposal":
             assert recovered["fsm_state"] == "AWAITING_USER_CONFIRM"

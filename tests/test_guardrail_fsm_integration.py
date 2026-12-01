@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from langchain_core.messages import convert_to_messages
 from langgraph.checkpoint.sqlite import SqliteSaver
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -24,7 +25,7 @@ from shoppilot.db.snapshot import export_db_snapshot
 from shoppilot.graphs.after_sales_fsm import build_after_sales_graph
 from shoppilot.guardrails.audit import list_guardrail_audits
 from shoppilot.guardrails.input_guard import InputGuard
-from shoppilot.llm import AssistantReply
+from shoppilot.llm import AssistantReply, ToolCallProposal
 from shoppilot.llm.fake import ScriptedFakeChatModel, ScriptedStep
 from shoppilot.llm.provider import Messages
 from shoppilot.tools import ToolContext
@@ -57,7 +58,13 @@ def test_http_first_turn_refusal_is_debug_only(
     ctx: ToolContext, tmp_db_url: str, tmp_path: Path
 ) -> None:
     settings = Settings(env="test", db_url=tmp_db_url, checkpoint_db_path=tmp_path / "http.db")
-    model = ScriptedFakeChatModel([ScriptedStep(structured={})])
+    model = ScriptedFakeChatModel(
+        [
+            ScriptedStep(
+                structured={"action": "clarify", "clarification_question": "您想办理什么业务？"}
+            )
+        ]
+    )
     before = export_db_snapshot(ctx.session, include_idempotency=True)
     with TestClient(create_app(settings, model)) as web:
         request = {"session_id": "case", "user_id": "buyer", "message": ENGLISH}
@@ -69,7 +76,8 @@ def test_http_first_turn_refusal_is_debug_only(
         next_turn = ChatResponse.model_validate(
             web.post("/api/chat?debug_fsm=true", json={**request, "message": "您好"}).json()
         )
-        assert next_turn.trace and next_turn.trace.turn_index == 2
+        assert next_turn.supervisor_trace and next_turn.supervisor_trace.turn_index == 2
+        assert next_turn.trace is None
     assert audits(ctx, "case") == [("input", "PROMPT_INJECTION", "safe_template")]
     ctx.session.rollback()
     assert export_db_snapshot(ctx.session, include_idempotency=True) == before
@@ -349,3 +357,47 @@ def test_committed_replay_at_full_quota(
     assert state["mutation_receipt"] and state["mutation_receipt"]["replayed"] is True
     assert state["session_write_count"] == 2 and state["fsm_state"] == "SETTLED"
     assert export_db_snapshot(ctx.session, include_idempotency=True) == before
+
+
+def test_lookup_comment_cannot_replace_policy_denial(ctx: ToolContext, saver: SqliteSaver) -> None:
+    steps = intent_steps("RETURN_REFUND")
+    steps[1] = replace(steps[1], text="我先查一下订单。")
+    graph = build_after_sales_graph(ScriptedFakeChatModel(steps), checkpointer=saver)
+    late = replace(ctx, now=ctx.instant() + timedelta(days=500))
+    state = turn(graph, late, 1, "退货")
+    assert trace(state).nodes[-1].event == "deny"
+    assert state["reply"] == "已超过适用的售后期限。"
+
+
+def test_model_can_copy_confirmed_address_from_execution_prompt(
+    ctx: ToolContext, saver: SqliteSaver
+) -> None:
+    class CopyProposal(ScriptedFakeChatModel):
+        def invoke(
+            self, messages: Messages, *, response_schema: type[BaseModel] | None = None
+        ) -> AssistantReply:
+            answer = super().invoke(messages, response_schema=response_schema)
+            if answer.tool_calls and answer.tool_calls[0].name == "update_shipping_address":
+                payload = json.loads(convert_to_messages(messages)[-1].text)
+                return AssistantReply(
+                    text="",
+                    tool_calls=(
+                        ToolCallProposal(
+                            name="update_shipping_address", id="write", args=payload["本步事实"]
+                        ),
+                    ),
+                )
+            return answer
+
+    address = 'A&B 大厦 "<西门>"'
+    steps = intent_steps("CHANGE_ADDRESS")
+    steps[0] = replace(steps[0], structured={**(steps[0].structured or {}), "new_address": address})
+    model = CopyProposal(
+        [*steps, ScriptedStep(structured={"action": "confirm"}), write("CHANGE_ADDRESS")]
+    )
+    graph = build_after_sales_graph(model, checkpointer=saver)
+    assert address in turn(graph, ctx, 1, "改址")["reply"]
+    settled = turn(graph, ctx, 2, "确认")
+    assert settled["fsm_state"] == "SETTLED"
+    order = export_db_snapshot(ctx.session)["orders"]["awaiting-dispatch"]
+    assert order["shipping_address"] == address

@@ -13,6 +13,7 @@ from langgraph.types import Checkpointer, StateSnapshot
 from shoppilot.config import Settings
 from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
 from shoppilot.contracts.fsm import FsmState
+from shoppilot.contracts.guardrail import InjectionRisk, OutputFactContext
 from shoppilot.graphs.nodes import run_node
 from shoppilot.graphs.state import AfterSalesState, TurnInput, Visit
 from shoppilot.graphs.tool_binder import StateToolBinder
@@ -157,3 +158,63 @@ def invoke_after_sales_turn(
             turn, config, context=context, durability="sync" if graph.checkpointer else None
         ),
     )
+
+
+def run_after_sales_segment(
+    state: AfterSalesState,
+    model: ChatModelProtocol | None,
+    context: ToolContext,
+    settings: Settings,
+    *,
+    allowed: frozenset[str],
+    budget: int,
+    parent_risk: InjectionRisk,
+    specialist_facts: str | None = None,
+    single_step: bool = False,
+) -> tuple[AfterSalesState, OutputFactContext]:
+    """Drive the same FSM nodes to a reply or a write barrier, under the parent's checkpoint."""
+    if not context.actor_user_id or state.get("user_id") != context.actor_user_id:
+        raise ShopPilotDomainError(ErrorCode.NOT_FOUND, "未找到售后事项。")
+    commit = model is None
+    if commit != bool(state.get("pending_proposal")) or (
+        commit and state.get("fsm_state") != "EXECUTE_MUTATION"
+    ):
+        raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "售后提案执行点无效。")
+    binder = StateToolBinder()
+    binder.permission_limit = allowed
+    binder.middleware = ToolGuardrailMiddleware(settings)
+    templates = OutputComplianceGuard(settings)
+    for _ in range(settings.fsm_recursion_limit):
+        visit = Visit(
+            state,
+            state.get("fsm_state", "INIT"),
+            model,
+            binder,
+            context,
+            budget,
+            templates,
+            specialist_facts,
+            draft_only=True,
+        )
+        if single_step and len(visit.previous) >= settings.fsm_recursion_limit:
+            raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "售后步骤超出本轮上限。")
+        if not visit.admit_input(settings.guardrail_max_input_chars):
+            state = visit.finish()
+            break
+        if parent_risk == "high" or visit.state.get("injection_risk", "none") == "none":
+            visit.state["injection_risk"] = parent_risk
+        if visit.state.get("injection_risk") != "none":
+            visit.state["output_strict_mode"] = True
+        state = run_node(visit)
+        if single_step or state.get("pending_proposal") or state["reply"]:
+            break
+        if commit and state["fsm_state"] == "CHECK_ELIGIBILITY":
+            visit.wait(fallback_reply="订单或报价已变化，请重新核验后确认。", event="recheck")
+            state = visit.finish()
+            break
+    else:
+        raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "售后步骤超出本轮上限。")
+    raw = state.get("eligibility_result") or {}
+    details = raw.get("facts")
+    goods = details.get("refund_cents") if isinstance(details, dict) else None
+    return state, visit.output_facts(goods if type(goods) is int else None)

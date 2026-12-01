@@ -1,7 +1,7 @@
 """Synchronous model boundary. Only the graph decides whether to execute a proposal."""
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -12,7 +12,7 @@ from langchain_core.messages import (
     convert_to_messages,
 )
 from langchain_openai import ChatOpenAI
-from openai import APIError
+from openai import OpenAIError
 from pydantic import BaseModel, JsonValue, ValidationError
 
 from shoppilot.config import Settings
@@ -54,6 +54,21 @@ class ChatModelProtocol(Protocol):
 
 
 @dataclass(frozen=True)
+class DeferredChatModel:
+    """Resolve the role only if a checkpointed step actually needs a model."""
+
+    factory: Callable[[], ChatModelProtocol]
+
+    def bind_tools(self, tool_specs: Sequence[ToolSpec]) -> ChatModelProtocol:
+        return self.factory().bind_tools(tool_specs)
+
+    def invoke(
+        self, messages: Messages, *, response_schema: type[BaseModel] | None = None
+    ) -> AssistantReply:
+        return self.factory().invoke(messages, response_schema=response_schema)
+
+
+@dataclass(frozen=True)
 class _OpenAIChatModel:
     client: ChatOpenAI
     tools: tuple[ToolSpec, ...] = ()
@@ -85,8 +100,13 @@ class _OpenAIChatModel:
             runnable = runnable.bind(response_format={"type": "json_object"})
         try:
             answer = runnable.invoke(prompt)
-        except APIError:
+        except OpenAIError:
             raise ShopPilotDomainError(ErrorCode.LLM_UNAVAILABLE, "Model request failed.") from None
+        except (json.JSONDecodeError, AttributeError, IndexError, TypeError):
+            # The SDK and LangChain can fail decoding a malformed 200 before returning a message.
+            raise ShopPilotDomainError(
+                ErrorCode.LLM_UNAVAILABLE, "Malformed model reply."
+            ) from None
         if not isinstance(answer, AIMessage) or answer.invalid_tool_calls:
             raise ShopPilotDomainError(ErrorCode.LLM_UNAVAILABLE, "Invalid assistant reply.")
         try:

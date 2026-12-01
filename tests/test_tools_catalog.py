@@ -26,10 +26,12 @@ READS = {
     "get_shipment_tracking",
     "check_after_sales_eligibility",
     "calculate_refund_quote",
+    "calculate_final_price",
     "prepare_checkout_draft",
 }
 WRITES = {
     "create_after_sales_request",
+    "register_expedite_shipment",
     "cancel_order",
     "update_shipping_address",
     "escalate_to_human_ticket",
@@ -69,7 +71,6 @@ def cash(q: RefundQuote) -> dict[str, object]:
 def test_catalog_and_public_input_contract(ctx: ToolContext) -> None:
     assert {d.name for d in list_tools(risk_level="read")} == READS
     assert {d.name for d in list_tools(risk_level="write")} == WRITES
-    assert len(list_tools()) == 12
     for tool in list_tools():
         schema = tool.args_schema.model_json_schema()
         assert schema["additionalProperties"] is False

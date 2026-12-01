@@ -6,7 +6,14 @@ from pydantic import Field, JsonValue, StrictInt, model_validator
 
 from shoppilot.contracts.common import Cents, Identifier, ReadModel
 from shoppilot.contracts.guard_decision import GuardrailDecision
+from shoppilot.contracts.multi_agent import (
+    DisputeEvidenceBundle,
+    SubtaskOutput,
+    SupervisorTurnTrace,
+)
+from shoppilot.contracts.multimodal import ImageAttachment
 from shoppilot.contracts.policy import ReasonCode
+from shoppilot.contracts.pricing import CheckoutDraft
 from shoppilot.contracts.tools import ToolResult
 
 type FsmState = Literal[
@@ -128,6 +135,7 @@ class ChatRequest(ReadModel):
     session_id: Identifier
     user_id: Identifier
     message: Identifier
+    attachments: tuple[ImageAttachment, ...] = ()
 
 
 class ChatResponse(ReadModel):
@@ -139,3 +147,7 @@ class ChatResponse(ReadModel):
     bound_item_id: Identifier | None = None
     entity_id: Identifier | None = None
     trace: FsmTurnTrace | None = None
+    subtasks: tuple[SubtaskOutput, ...] | None = None
+    checkout_drafts: tuple[CheckoutDraft, ...] | None = None
+    dispute_bundle: DisputeEvidenceBundle | None = None
+    supervisor_trace: SupervisorTurnTrace | None = None

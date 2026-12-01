@@ -214,6 +214,28 @@ def test_read_and_separate_freight_allowance(ctx: ToolContext) -> None:
     assert list_guardrail_audits(ctx.session, session_id="case") == []
 
 
+def test_partial_goods_refund_has_no_freight_allowance(
+    ctx: ToolContext, guard: ToolGuardrailMiddleware
+) -> None:
+    state = confirmed(ctx, "paid", 9900, 600)
+    decision = guard.evaluate(CLAIM, args(state), ctx, state)
+    assert decision.violation_type == "AMOUNT_EXCEEDED"
+
+
+def test_ticket_requires_accessible_order(ctx: ToolContext, guard: ToolGuardrailMiddleware) -> None:
+    name = "escalate_to_human_ticket"
+    state = read_context().model_copy(update={"allowed_tools": frozenset({name})})
+    proposal: dict[str, JsonValue] = {
+        "order_id": "missing-order",
+        "user_id": "buyer",
+        "idempotency_key": "ticket",
+        "category": "delivery",
+        "summary": "查询进度",
+        "evidence_refs": [],
+    }
+    assert guard.evaluate(name, proposal, ctx, state).violation_type == "IDOR"
+
+
 def test_committed_refund_replays_after_lost_ack(
     ctx: ToolContext, guard: ToolGuardrailMiddleware
 ) -> None:

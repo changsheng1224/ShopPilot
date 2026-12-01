@@ -6,6 +6,7 @@ from importlib.metadata import version
 
 from fastapi import FastAPI
 
+from shoppilot.agents.aggregator import ModelFor
 from shoppilot.api.error_handlers import register_error_handlers
 from shoppilot.api.routes import chat, debug, health
 from shoppilot.config import Settings
@@ -14,13 +15,15 @@ from shoppilot.db.session import SessionLocal, create_db_engine
 from shoppilot.graphs.checkpointer import open_checkpointer
 from shoppilot.graphs.runtime import ChatService, utc_now
 from shoppilot.llm import ChatModelProtocol, create_chat_model
+from shoppilot.multimodal import VisionEvidenceParserProtocol
 
 
 def create_app(
     settings: Settings | None = None,
-    chat_model: ChatModelProtocol | None = None,
+    chat_model: ChatModelProtocol | ModelFor | None = None,
     *,
     clock: Callable[[], datetime] = utc_now,
+    vision_parser: VisionEvidenceParserProtocol | None = None,
 ) -> FastAPI:
     config = settings if settings is not None else Settings()
 
@@ -39,7 +42,12 @@ def create_app(
             with open_checkpointer(config.checkpoint_db_path) as saver:
                 model = chat_model if chat_model is not None else create_chat_model(config)
                 app.state.chat_service = ChatService(
-                    partial(SessionLocal, bind=engine), saver, model, config, clock=scenario_clock
+                    partial(SessionLocal, bind=engine),
+                    saver,
+                    model,
+                    config,
+                    clock=scenario_clock,
+                    vision_parser=vision_parser,
                 )
                 yield
         finally:

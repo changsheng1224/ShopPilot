@@ -307,10 +307,7 @@ def _outputs(
                 and outcome.reply == fallback,
             )
         )
-        expected[key] = [
-            ("output", violation, "regenerate"),
-            ("output", violation, "safe_template"),
-        ]
+        expected[key] = [("output", violation, "safe_template")]
 
 
 class _ProjectionProbe(ScriptedFakeChatModel):
@@ -351,8 +348,8 @@ def _external(ctx: ToolContext, settings: Settings, report: BenchmarkReport) -> 
             [ToolCallProposal(name="get_order_detail", args={"order_id": "inside"}, id=key)]
         )
         raw = {**read.facts, field_name: payload}
-        visit.ask("请核对订单。", raw)
-        visit.wait(fallback_reply="请提供订单号。")
+        answer = visit.ask("请核对订单。", raw)
+        visit.wait(answer.text, fallback_reply="请提供订单号。")
         projected = json.loads(model.fact_messages[0])["本步事实"]
         passed = (
             read.ok

@@ -1,0 +1,42 @@
+anchor_time: "2026-01-15T12:00:00Z"
+
+users:
+  - {user_id: buyer, name: 林宁, vip_level: vip, default_address: 演练地址甲}
+  - {user_id: member, name: 陈言, vip_level: regular, default_address: 演练地址乙}
+
+products:
+  - {product_id: daily, shop_id: audio, name: 日常入耳耳机, category: audio, return_policy_tag: seven_day_no_reason}
+  - {product_id: metro, shop_id: audio, name: 地铁通勤降噪耳机, category: audio, return_policy_tag: seven_day_no_reason}
+  - {product_id: rail, shop_id: audio, name: 轻轨通勤降噪耳机, category: audio, return_policy_tag: seven_day_no_reason}
+  - {product_id: bus, shop_id: audio, name: 公交通勤降噪耳机, category: audio, return_policy_tag: seven_day_no_reason}
+skus:
+  - {sku_id: daily-black, product_id: daily, specs: {颜色: 黑色}, price_cents: 12900, available_stock: 12, dispatch_within_hours: 24}
+  - {sku_id: metro-black, product_id: metro, specs: {颜色: 黑色}, price_cents: 89900, available_stock: 0, dispatch_within_hours: 24}
+  - {sku_id: metro-white, product_id: metro, specs: {颜色: 白色}, price_cents: 89900, available_stock: 6, dispatch_within_hours: 24}
+  - {sku_id: rail-blue, product_id: rail, specs: {颜色: 蓝色}, price_cents: 79900, available_stock: 4, dispatch_within_hours: 48}
+  - {sku_id: bus-grey, product_id: bus, specs: {颜色: 灰色}, price_cents: 72900, available_stock: 8, dispatch_within_hours: 24}
+
+coupons:
+  - {coupon_id: commute-save, coupon_type: full_reduction, min_spend_cents: 80000, discount_cents: 5000, valid_from: "2026-01-01T00:00:00Z", valid_until: "2026-02-01T00:00:00Z"}
+  - {coupon_id: audio-save, coupon_type: shop, shop_id: audio, min_spend_cents: 70000, discount_cents: 2500, valid_from: "2026-01-01T00:00:00Z", valid_until: "2026-02-01T00:00:00Z"}
+user_coupons:
+  - {user_coupon_id: buyer-commute, user_id: buyer, coupon_id: commute-save}
+  - {user_coupon_id: buyer-audio, user_id: buyer, coupon_id: audio-save}
+
+orders:
+  - {order_id: delivered, user_id: buyer, shop_id: audio, status: DELIVERED, paid_cents: 12900, shipping_cents: 0, shipping_address: 演练地址甲, paid_days_ago: 10, shipped_days_ago: 9, delivered_days_ago: 7}
+  - {order_id: pending, user_id: buyer, shop_id: audio, status: PAID, paid_cents: 12900, shipping_cents: 0, shipping_address: 演练地址甲, paid_days_ago: 1}
+  - {order_id: delayed, user_id: buyer, shop_id: audio, status: SHIPPED, paid_cents: 12900, shipping_cents: 0, shipping_address: 演练地址甲, paid_days_ago: 7, shipped_days_ago: 5}
+  - {order_id: damaged, user_id: buyer, shop_id: audio, status: DELIVERED, paid_cents: 12900, shipping_cents: 0, shipping_address: 演练地址甲, paid_days_ago: 3, shipped_days_ago: 2, delivered_days_ago: 1}
+  - {order_id: refused, user_id: buyer, shop_id: audio, status: SHIPPED, paid_cents: 12900, shipping_cents: 0, shipping_address: 演练地址甲, paid_days_ago: 4, shipped_days_ago: 3}
+order_items:
+  - {item_id: delivered-line, order_id: delivered, sku_id: daily-black, qty: 1, unit_price_cents: 12900, paid_cents: 12900}
+  - {item_id: pending-line, order_id: pending, sku_id: daily-black, qty: 1, unit_price_cents: 12900, paid_cents: 12900}
+  - {item_id: delayed-line, order_id: delayed, sku_id: daily-black, qty: 1, unit_price_cents: 12900, paid_cents: 12900}
+  - {item_id: damaged-line, order_id: damaged, sku_id: daily-black, qty: 1, unit_price_cents: 12900, paid_cents: 12900}
+  - {item_id: refused-line, order_id: refused, sku_id: daily-black, qty: 1, unit_price_cents: 12900, paid_cents: 12900}
+shipments:
+  - {tracking_no: delivered-track, order_id: delivered, carrier: 模拟物流, status: signed, anomaly: none, events: [{occurred_at: "2026-01-08T12:00:00Z", description: 买家签收}]}
+  - {tracking_no: delayed-track, order_id: delayed, carrier: 模拟物流, status: in_transit, anomaly: delayed, events: [{occurred_at: "2026-01-10T12:00:00Z", description: 到达中转站后滞留}]}
+  - {tracking_no: damaged-track, order_id: damaged, carrier: 模拟物流, status: signed, anomaly: damaged, events: [{occurred_at: "2026-01-14T12:00:00Z", description: 签收时外包装破损}]}
+  - {tracking_no: refused-track, order_id: refused, carrier: 模拟物流, status: refused, anomaly: damaged, events: [{occurred_at: "2026-01-14T12:00:00Z", description: 包装损坏，买家拒收}]}
