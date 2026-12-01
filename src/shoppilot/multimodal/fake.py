@@ -17,6 +17,8 @@ class FakeVisionEvidenceParser:
 
     def parse(self, attachment: ImageAttachment) -> VisualEvidence:
         image = validate_image(attachment, self.settings.vision_max_image_bytes)
+        if image.attachment_id not in self.fixtures:
+            return parse_failure(image.attachment_id, image.kind_hint)
         return self.parse_fixture(
             image.attachment_id, source_ref=image.attachment_id, kind_hint=image.kind_hint
         )

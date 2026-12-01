@@ -100,7 +100,7 @@ class ResponseAggregator:
         templates_only: bool,
         session: Session,
         session_id: str,
-    ) -> tuple[str, list[GuardrailDecision]]:
+    ) -> tuple[str, list[GuardrailDecision], dict[str, str]]:
         decisions: list[GuardrailDecision] = []
         rewrites = 0
 
@@ -133,13 +133,16 @@ class ResponseAggregator:
 
         neutral = OutputFactContext(fsm_state="INIT", strict_mode=strict)
         blocks: list[str] = []
+        reviewed: dict[str, str] = {}
         if notice or not outputs:
             blocks.append(checked(notice or _CLARIFY, neutral, _CLARIFY))
         for output in outputs:
             facts = section_facts(output, strict)
             body = _RETRY if output.status == "error" else output.draft_message
             title = f"【{_TITLES[output.domain]}】" if len(outputs) > 1 else ""
-            blocks.append(checked(title + body, facts, title + _RETRY))
+            section = checked(title + body, facts, title + _RETRY)
+            reviewed[output.subtask_id] = section.removeprefix(title)
+            blocks.append(section)
         if len(outputs) > 1 and not templates_only:
             intro = self._overview(blocks)
             if intro and (intro.text.strip() or intro.tool_calls):
@@ -147,4 +150,4 @@ class ResponseAggregator:
                     0,
                     checked("" if intro.tool_calls else intro.text, neutral, "各项办理进展如下。"),
                 )
-        return "\n\n".join(blocks), decisions
+        return "\n\n".join(blocks), decisions, reviewed

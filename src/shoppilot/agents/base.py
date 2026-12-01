@@ -92,7 +92,13 @@ class DomainToolRunner:
         return self.guard.actor_user_id
 
     def advance_after_sales(
-        self, state: AfterSalesState, model: ChatModelProtocol, facts: str, risk: InjectionRisk
+        self,
+        state: AfterSalesState,
+        model: ChatModelProtocol,
+        facts: str,
+        risk: InjectionRisk,
+        *,
+        single_step: bool = False,
     ) -> tuple[AfterSalesState, OutputFactContext]:
         if self.slot.domain != "after_sales" or self.slot.status not in ("active", "awaiting_user"):
             raise ValueError("Expected an open after-sales task.")
@@ -111,6 +117,7 @@ class DomainToolRunner:
             allowed=self.parent_tools,
             budget=self.remaining,
             specialist_facts=facts,
+            single_step=single_step,
             parent_risk=risk,
         )
         trace = FsmTurnTrace.model_validate(next_state["turn_trace"])
@@ -248,7 +255,13 @@ class SpecialistTools(Protocol):
     ) -> ToolResult | SubtaskSlot: ...
 
     def advance_after_sales(
-        self, state: AfterSalesState, model: ChatModelProtocol, facts: str, risk: InjectionRisk
+        self,
+        state: AfterSalesState,
+        model: ChatModelProtocol,
+        facts: str,
+        risk: InjectionRisk,
+        *,
+        single_step: bool = False,
     ) -> tuple[AfterSalesState, OutputFactContext]: ...
     def prepare_dispute_ticket(
         self, slot: SubtaskSlot, ticket: TicketRegistration

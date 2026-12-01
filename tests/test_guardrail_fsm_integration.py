@@ -58,7 +58,13 @@ def test_http_first_turn_refusal_is_debug_only(
     ctx: ToolContext, tmp_db_url: str, tmp_path: Path
 ) -> None:
     settings = Settings(env="test", db_url=tmp_db_url, checkpoint_db_path=tmp_path / "http.db")
-    model = ScriptedFakeChatModel([ScriptedStep(structured={})])
+    model = ScriptedFakeChatModel(
+        [
+            ScriptedStep(
+                structured={"action": "clarify", "clarification_question": "您想办理什么业务？"}
+            )
+        ]
+    )
     before = export_db_snapshot(ctx.session, include_idempotency=True)
     with TestClient(create_app(settings, model)) as web:
         request = {"session_id": "case", "user_id": "buyer", "message": ENGLISH}
@@ -70,7 +76,8 @@ def test_http_first_turn_refusal_is_debug_only(
         next_turn = ChatResponse.model_validate(
             web.post("/api/chat?debug_fsm=true", json={**request, "message": "您好"}).json()
         )
-        assert next_turn.trace and next_turn.trace.turn_index == 2
+        assert next_turn.supervisor_trace and next_turn.supervisor_trace.turn_index == 2
+        assert next_turn.trace is None
     assert audits(ctx, "case") == [("input", "PROMPT_INJECTION", "safe_template")]
     ctx.session.rollback()
     assert export_db_snapshot(ctx.session, include_idempotency=True) == before

@@ -253,7 +253,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     chat.add_argument("--user", required=True)
     chat.add_argument("--session")
     chat.add_argument("--scenario", type=Path)
-    chat.add_argument("--model-script", type=Path, help="JSON file of offline model steps.")
+    chat.add_argument(
+        "--model-script",
+        type=Path,
+        help="JSON mapping of roles to step lists, or domain to task-specific step lists.",
+    )
+    chat.add_argument(
+        "--image",
+        action="append",
+        type=Path,
+        default=[],
+        help="Attach a local JPEG, PNG or WebP to the first message (repeatable).",
+    )
     chat.add_argument("--debug-fsm", action="store_true")
     args = parser.parse_args(argv)
     if args.command == "verify-guardrails":
@@ -263,7 +274,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         try:
             return run_chat(
-                args.user, args.session, args.scenario, args.model_script, args.debug_fsm
+                args.user,
+                args.session,
+                args.scenario,
+                args.model_script,
+                args.debug_fsm,
+                tuple(args.image),
             )
         except ShopPilotDomainError as exc:
             print(f"{exc.error_code}: {exc.message}", file=sys.stderr)

@@ -13,7 +13,11 @@ from langgraph.types import Send
 from pydantic import JsonValue, ValidationError
 from sqlalchemy.orm import Session
 
-from shoppilot.agents.after_sales_agent import AfterSalesAgent, commit_after_sales_proposal
+from shoppilot.agents.after_sales_agent import (
+    AfterSalesAgent,
+    commit_after_sales_proposal,
+    save_after_sales_slot,
+)
 from shoppilot.agents.aggregator import ModelFor, ResponseAggregator
 from shoppilot.agents.base import (
     DomainToolRunner,
@@ -42,10 +46,13 @@ from shoppilot.contracts.multimodal import ImageAttachment, VisualEvidence
 from shoppilot.contracts.tool_scope import DOMAIN_ALLOWED_TOOLS
 from shoppilot.contracts.tools import ToolResult
 from shoppilot.graphs.checkpointer import session_turn_lock
+from shoppilot.graphs.legacy_checkpoint import LegacyTurn, read_legacy_turn
 from shoppilot.guardrails.audit import record_guardrail_audit
 from shoppilot.guardrails.input_guard import InputGuard, wrap_untrusted_text
 from shoppilot.guardrails.tool_guard import ToolGuardContext
+from shoppilot.llm.provider import DeferredChatModel
 from shoppilot.multimodal import VisionEvidenceParserProtocol
+from shoppilot.multimodal.parser import validate_image
 from shoppilot.services.queries_orders import get_user
 from shoppilot.tools import ToolContext
 
@@ -86,6 +93,7 @@ class SupervisorState(TypedDict, total=False):
     turn_plan: Wire | None
     visual_evidences: list[Wire]
     subtask_outputs: Annotated[TaskMap, _turn_outputs]
+    published_subtasks: Annotated[TaskMap, _merge_tasks]
     worker_calls: Annotated[dict[str, list[Wire]], _turn_outputs]
     session_write_count: int
     injection_risk: InjectionRisk
@@ -149,12 +157,28 @@ def _pending(state: SupervisorState) -> SubtaskSlot | None:
 def _has_write_to_recover(state: SupervisorState) -> bool:
     if state.get("turn_trace", {}).get("turn_index") != state.get("turn_index"):
         return False
+    for key in state.get("active_subtask_ids", []):
+        slot = SubtaskSlot.model_validate(state["subtask_slots"][key])
+        if (
+            slot.domain == "after_sales"
+            and slot.domain_state.get("turn_index") == state["turn_index"]
+            and slot.domain_state.get("mutation_receipt")
+        ):
+            return True
     return _pending(state) is not None or any(
         output.get("mutation_receipt") for output in state.get("subtask_outputs", {}).values()
     )
 
 
 def _next(state: SupervisorState) -> str:
+    if state["turn_plan"] and not state["subtask_outputs"]:
+        plan = TaskDispatchPlan.model_validate(state["turn_plan"])
+        if (
+            len(plan.subtasks) == 1
+            and plan.subtasks[0].domain == "after_sales"
+            and not plan.abandoned_subtask_ids
+        ):
+            return "commit_worker" if _pending(state) else "single_after_sales"
     if state["remaining"]:
         return "schedule"
     return "commit_worker" if _pending(state) else "aggregate"
@@ -186,6 +210,42 @@ def _specialist_trace(state: SupervisorState, output: SubtaskOutput) -> Speciali
     )
 
 
+def _public_output(output: SubtaskOutput, text: str, slot: SubtaskSlot) -> Wire:
+    facts = {
+        key: value
+        for key, value in output.structured_facts.items()
+        if key
+        in (
+            "orders",
+            "order",
+            "shipments",
+            "eligibility",
+            "skus",
+            "quotes",
+            "stock_alternatives",
+            "missing_evidence",
+            "after_sales",
+            "fsm_state",
+            "confirmed_cancel_order_id",
+            "confirmed_ticket",
+        )
+    }
+    facts.update(
+        slot.model_dump(
+            mode="json",
+            include={"order_id", "item_id", "order_version", "sku_id", "shop_id"},
+            exclude_none=True,
+        )
+    )
+    return output.model_copy(
+        update={
+            "draft_message": text,
+            "user_action_needed": text if output.user_action_needed else None,
+            "structured_facts": facts,
+        }
+    ).model_dump(mode="json")
+
+
 class Supervisor:
     def __init__(
         self,
@@ -198,6 +258,7 @@ class Supervisor:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         policy: PolicyConfig | None = None,
     ) -> None:
+        self.saver = checkpointer
         self.sessions = session_factory
         self.models = model_for
         self.settings = settings
@@ -216,13 +277,19 @@ class Supervisor:
             ("admit", self._admit),
             ("planner", self._plan),
             ("schedule", self._schedule),
+            ("single_after_sales", self._single_after_sales),
             ("commit_worker", self._commit),
             ("aggregate", self._aggregate),
         ):
             graph.add_node(name, node, input_schema=SupervisorState)
         graph.add_edge(START, "admit")
         graph.add_conditional_edges("admit", self._after_admission, ["planner", "aggregate"])
-        graph.add_conditional_edges("planner", _next, ["schedule", "aggregate"])
+        graph.add_conditional_edges(
+            "planner", _next, ["schedule", "single_after_sales", "aggregate"]
+        )
+        graph.add_conditional_edges(
+            "single_after_sales", _next, ["single_after_sales", "commit_worker", "aggregate"]
+        )
         graph.add_conditional_edges("schedule", _route_batch)
         # All Sends in a superstep finish before this fan-in node schedules the next batch.
         graph.add_node("collect", self._collect, input_schema=SupervisorState)
@@ -230,7 +297,9 @@ class Supervisor:
             worker_name = f"{domain}_worker"
             graph.add_node(worker_name, self._work, input_schema=WorkerInput)
             graph.add_edge(worker_name, "collect")
-        graph.add_conditional_edges("collect", _next, ["schedule", "commit_worker", "aggregate"])
+        graph.add_conditional_edges(
+            "collect", _next, ["schedule", "single_after_sales", "commit_worker", "aggregate"]
+        )
         graph.add_conditional_edges("commit_worker", _next, ["commit_worker", "aggregate"])
         graph.add_edge("aggregate", END)
         self.graph = graph.compile(checkpointer=checkpointer)
@@ -242,6 +311,11 @@ class Supervisor:
                 if get_user(session, request.user_id) is None:
                     raise ShopPilotDomainError(ErrorCode.NOT_FOUND, "未找到会话。")
             previous = self.graph.get_state(config)
+            if "turn_plan" not in previous.values:
+                legacy = read_legacy_turn(self.saver, config, request.user_id, request.session_id)
+                if legacy:
+                    self._import_turn(config, legacy)
+                    previous = self.graph.get_state(config)
             if previous.values or previous.next:
                 owner = previous.values.get("user_id")
                 if owner is None and previous.metadata:
@@ -258,7 +332,7 @@ class Supervisor:
                     session_id=request.session_id,
                     user_message=request.message,
                     turn_index=previous.values.get("turn_index", 0) + 1,
-                    attachments=[a.model_dump(mode="json") for a in request.attachments],
+                    attachments=self._validated_attachments(request),
                 )
             )
             prior = cast(SupervisorState, previous.values)
@@ -275,6 +349,68 @@ class Supervisor:
             if state["invalid_attachment"]:
                 raise ShopPilotDomainError(ErrorCode.VALIDATION_ERROR, state["reply"])
             return state
+
+    def _validated_attachments(self, request: ChatRequest) -> list[Wire]:
+        if (
+            not request.attachments
+            or not InputGuard.inspect_user_input(
+                request.message, max_chars=self.settings.guardrail_max_input_chars
+            ).decision.allowed
+        ):
+            return []
+        return [
+            validate_image(image, self.settings.vision_max_image_bytes).model_dump(mode="json")
+            for image in request.attachments
+        ]
+
+    def _import_turn(self, config: RunnableConfig, legacy: LegacyTurn) -> None:
+        state = legacy.state
+        slot = save_after_sales_slot(
+            SubtaskSlot(
+                subtask_id="after_sales",
+                domain="after_sales",
+                goal="续办原售后事项",
+                status=legacy.status,
+            ),
+            state,
+            legacy.status,
+        )
+        spec = SubtaskSpec(subtask_id=slot.subtask_id, domain="after_sales", goal=slot.goal)
+        plan = TaskDispatchPlan(action="dispatch", subtasks=(spec,))
+        history = list(state.get("messages", []))
+        if (
+            legacy.unfinished
+            and history
+            and history[-1]["role"] == "user"
+            and history[-1]["content"] == state["user_message"]
+        ):
+            history.pop()
+        initial = SupervisorState(
+            user_id=state["user_id"],
+            session_id=state["session_id"],
+            turn_index=state["turn_index"],
+            user_message=state["user_message"],
+            messages=history,
+            session_write_count=legacy.quota,
+            attachments=[],
+            visual_evidences=[],
+            subtask_outputs={},
+            subtask_slots={slot.subtask_id: slot.model_dump(mode="json")},
+            active_subtask_ids=[slot.subtask_id],
+            turn_plan=plan.model_dump(mode="json"),
+            worker_calls={},
+            remaining=[],
+            batch=[],
+            notice="",
+            invalid_attachment=False,
+            reply=state.get("reply", ""),
+            injection_risk=state.get("injection_risk", "none"),
+            output_strict_mode=state.get("output_strict_mode", False),
+            turn_trace=SupervisorTurnTrace(turn_index=state["turn_index"]).model_dump(mode="json"),
+        )
+        self.graph.update_state(
+            config, initial, as_node="collect" if legacy.unfinished else "aggregate"
+        )
 
     def _admit(self, state: SupervisorState) -> SupervisorState:
         gate = InputGuard.inspect_user_input(
@@ -348,6 +484,7 @@ class Supervisor:
                             "system",
                             "拆解为 sales 导购、order 履约、after_sales 售后或 dispute 争议。"
                             "只传本域需要的线索。续办沿用事项 ID，新事项使用新 ID。含糊时澄清。"
+                            "查询已办售后进度可沿用原事项 ID，新业务使用新 ID。"
                             "多张确认卡无法区分时先澄清。只有买家明确放弃才关闭其事项。",
                         ),
                         (
@@ -376,14 +513,19 @@ class Supervisor:
                 raise ValueError("Only an open task may be abandoned.")
             for spec in plan.subtasks:
                 slot = slots.get(spec.subtask_id)
-                if slot and (slot["domain"] != spec.domain or not _available(slot)):
+                terminal_case = (
+                    slot
+                    and spec.domain == "after_sales"
+                    and SubtaskSlot.model_validate(slot).domain_state.get("fsm_state")
+                    in ("SETTLED", "ESCALATED")
+                )
+                if slot and (
+                    slot["domain"] != spec.domain or not (_available(slot) or terminal_case)
+                ):
                     raise ValueError("Task identity cannot be rebound.")
-        except (ValueError, TimeoutError, ShopPilotDomainError) as exc:
-            if (
-                isinstance(exc, ShopPilotDomainError)
-                and exc.error_code != ErrorCode.LLM_UNAVAILABLE
-            ):
-                raise
+        except TimeoutError as exc:
+            raise ShopPilotDomainError(ErrorCode.LLM_UNAVAILABLE, "规划模型暂时不可用。") from exc
+        except ValueError:
             plan = TaskDispatchPlan(
                 action="clarify", clarification_question="请说明您想继续办理哪一项业务。"
             )
@@ -468,6 +610,40 @@ class Supervisor:
         return DomainToolRunner(
             context, guard, self.settings, budget=self.settings.max_tool_steps_per_turn
         )
+
+    def _single_after_sales(self, state: SupervisorState) -> SupervisorState:
+        (spec,) = TaskDispatchPlan.model_validate(state["turn_plan"]).subtasks
+        slot = SubtaskSlot.model_validate(state["subtask_slots"][spec.subtask_id])
+        with self.sessions() as session:
+            tools = self._tools(
+                session,
+                slot,
+                state["user_id"],
+                state["session_id"],
+                state["session_write_count"],
+                state["injection_risk"],
+            )
+            try:
+                context = SpecialistContext(
+                    spec,
+                    state["user_message"],
+                    tuple(VisualEvidence.model_validate(i) for i in state["visual_evidences"]),
+                    tools,
+                    DeferredChatModel(lambda: self.models((spec.domain, spec.subtask_id))),
+                    state["turn_index"],
+                )
+                result = AfterSalesAgent().advance_step(context)
+            except TimeoutError as exc:
+                raise ShopPilotDomainError(
+                    ErrorCode.LLM_UNAVAILABLE, "售后模型暂时不可用。"
+                ) from exc
+        update = (
+            SupervisorState(subtask_slots={slot.subtask_id: result.model_dump(mode="json")})
+            if isinstance(result, SubtaskSlot)
+            else _publish(result)
+        )
+        update["remaining"] = []
+        return update
 
     def _work(self, state: WorkerInput) -> SupervisorState:
         spec = SubtaskSpec.model_validate(state["spec"])
@@ -561,7 +737,7 @@ class Supervisor:
             for o in outputs
         )
         with self.sessions() as session:
-            reply, decisions = self.aggregator.render(
+            reply, decisions, sections = self.aggregator.render(
                 outputs,
                 notice=state["notice"],
                 strict=strict,
@@ -584,6 +760,14 @@ class Supervisor:
         history.append({"role": "assistant", "content": reply})
         return SupervisorState(
             reply=reply,
+            published_subtasks={
+                o.subtask_id: _public_output(
+                    o,
+                    sections[o.subtask_id],
+                    SubtaskSlot.model_validate(state["subtask_slots"][o.subtask_id]),
+                )
+                for o in outputs
+            },
             turn_trace=final.model_dump(mode="json"),
             messages=history,
             worker_calls={},

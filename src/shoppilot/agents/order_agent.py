@@ -302,6 +302,9 @@ class OrderAgent:
                 shipments = TypeAdapter(list[ShipmentDTO]).validate_python(
                     result.facts["shipments"]
                 )
+                turn.facts["shipments"] = [
+                    shipment.model_dump(mode="json", exclude={"events"}) for shipment in shipments
+                ]
                 for shipment in shipments:
                     latest = shipment.events[-1].description if shipment.events else None
                     if latest and InputGuard.inspect_external_text(latest) != "none":
@@ -314,12 +317,23 @@ class OrderAgent:
                 if not shipments:
                     lines.append("该订单暂无物流记录。")
             elif call.name == "check_after_sales_eligibility":
-                lines.append(EligibilityResult.model_validate(result.facts).explanation)
+                eligibility = EligibilityResult.model_validate(result.facts)
+                turn.facts["eligibility"] = eligibility.model_dump(include={"eligible", "decision"})
+                lines.append(eligibility.explanation)
             elif call.name == "get_order_detail":
                 order = OrderDetailDTO.model_validate(result.facts)
+                turn.facts["order"] = order.model_dump(
+                    mode="json", include={"order_id", "shop_id", "status", "paid_cents", "version"}
+                )
                 lines.append(f"订单 {order.order_id} {_STATUS[order.status]}。")
             elif call.name == "list_user_orders":
                 orders = TypeAdapter(list[OrderSummaryDTO]).validate_python(result.facts["orders"])
+                turn.facts["orders"] = [
+                    o.model_dump(
+                        mode="json", include={"order_id", "shop_id", "status", "paid_cents"}
+                    )
+                    for o in orders
+                ]
                 lines.extend(f"订单 {o.order_id} {_STATUS[o.status]}。" for o in orders)
                 if not orders:
                     lines.append("未查询到符合条件的订单。")

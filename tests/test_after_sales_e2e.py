@@ -12,14 +12,15 @@ from fastapi.testclient import TestClient
 from pydantic import JsonValue, TypeAdapter
 from sqlalchemy.orm import Session
 
+from shoppilot.agents.aggregator import ModelFor
 from shoppilot.api.app import create_app
 from shoppilot.cli import main
 from shoppilot.config import Settings
 from shoppilot.contracts.fsm import AfterSalesIntent, ChatResponse, FsmTurnTrace
 from shoppilot.contracts.policy import RefundQuote
 from shoppilot.db.snapshot import SnapshotDiff, diff_db_snapshots, export_db_snapshot
-from shoppilot.llm import ToolCallProposal
-from shoppilot.llm.fake import ScriptedFakeChatModel, ScriptedStep
+from shoppilot.llm import ChatModelProtocol, ToolCallProposal
+from shoppilot.llm.fake import ScriptedFakeChatModel, ScriptedStep, ScriptRoute
 from shoppilot.services.mutations import advance_after_sales_status
 
 
@@ -88,6 +89,41 @@ def conversation(case: Claim) -> list[ScriptedStep]:
     ]
 
 
+def route_case() -> ScriptedStep:
+    return ScriptedStep(
+        structured={
+            "action": "dispatch",
+            "subtasks": [
+                {"subtask_id": "after_sales", "domain": "after_sales", "goal": "办理或查询售后"}
+            ],
+        }
+    )
+
+
+def case_model(
+    steps: list[ScriptedStep] | ScriptedFakeChatModel, turns: int = 1, *, reviews: int = 0
+) -> ModelFor:
+    planner = ScriptedFakeChatModel([route_case()] * turns)
+    reviewer = ScriptedFakeChatModel([ScriptedStep(structured={"compliant": True})] * reviews)
+    specialist = ScriptedFakeChatModel(steps) if isinstance(steps, list) else steps
+
+    def model(route: ScriptRoute) -> ChatModelProtocol:
+        if route == "planner":
+            return planner
+        if route == "reviewer":
+            return reviewer
+        assert route == ("after_sales", "after_sales"), route
+        return specialist
+
+    return model
+
+
+def case_script(steps: list[ScriptedStep], turns: int) -> bytes:
+    return TypeAdapter(dict[str, list[ScriptedStep]]).dump_json(
+        {"planner": [route_case()] * turns, "after_sales": steps}
+    )
+
+
 @pytest.fixture
 def config(tmp_db_url: str, tmp_path: Path) -> Settings:
     return Settings(env="test", db_url=tmp_db_url, checkpoint_db_path=tmp_path / "chat.db")
@@ -154,7 +190,7 @@ def check_confirmation(case: Claim, card: FsmTurnTrace, entity: str, changes: Sn
 
 @pytest.mark.parametrize("case", [RETURN, CASH, EXCHANGE, ADDRESS], ids=lambda c: c.intent)
 def test_http_confirmed_business_diff(case: Claim, db_session: Session, config: Settings) -> None:
-    with TestClient(create_app(config, ScriptedFakeChatModel(conversation(case)))) as web:
+    with TestClient(create_app(config, case_model(conversation(case), 2))) as web:
         web.post("/api/debug/reset-seed", json={"seed_file": case.seed}).raise_for_status()
         before = export_db_snapshot(db_session, include_idempotency=True)
         db_session.rollback()
@@ -176,7 +212,7 @@ def test_console_confirmed_business_diff(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     script = tmp_path / "model.json"
-    script.write_bytes(TypeAdapter(list[ScriptedStep]).dump_json(conversation(case)))
+    script.write_bytes(case_script(conversation(case), 2))
     monkeypatch.setenv("SHOPPILOT_DB_URL", config.db_url)
     monkeypatch.setenv("SHOPPILOT_CHECKPOINT_DB_PATH", str(config.checkpoint_db_path))
     monkeypatch.setenv("SHOPPILOT_ENV", "test")
@@ -214,7 +250,7 @@ def test_changed_card_survives_restart_and_requires_its_owner(
         structured={"action": "modify", "changes": {"intent": "EXCHANGE", "target_sku_id": "white"}}
     )
     script = [*conversation(RETURN)[:3], modify, exchange[2]]
-    with TestClient(create_app(config, ScriptedFakeChatModel(script))) as web:
+    with TestClient(create_app(config, case_model(script, 2))) as web:
         reset = web.post("/api/debug/reset-seed", json={"seed_file": RETURN.seed})
         reset.raise_for_status()
         anchor = datetime.fromisoformat(reset.json()["anchor_time"])
@@ -225,9 +261,7 @@ def test_changed_card_survives_restart_and_requires_its_owner(
         revised = chat(web, "改换白色")
         assert revised.trace and "white" in revised.reply
         assert any(n.fsm_state == "CHECK_ELIGIBILITY" for n in revised.trace.nodes)
-    with TestClient(
-        create_app(config, ScriptedFakeChatModel(exchange[3:]), clock=lambda: anchor)
-    ) as web:
+    with TestClient(create_app(config, case_model(exchange[3:]), clock=lambda: anchor)) as web:
         other = web.post(
             "/api/chat", json={"user_id": "member", "session_id": "buyer-case", "message": "确认"}
         )
@@ -244,7 +278,7 @@ def test_changed_card_survives_restart_and_requires_its_owner(
 
 def test_expired_no_reason_return_leaves_no_writes(db_session: Session, config: Settings) -> None:
     late = Claim("RETURN_REFUND", "outside", "outside-a", CASH.seed, reason="NO_REASON")
-    with TestClient(create_app(config, ScriptedFakeChatModel(conversation(late)[:3]))) as web:
+    with TestClient(create_app(config, case_model(conversation(late)[:3]))) as web:
         web.post("/api/debug/reset-seed", json={"seed_file": late.seed}).raise_for_status()
         before = export_db_snapshot(db_session, include_idempotency=True)
         db_session.rollback()
@@ -263,7 +297,7 @@ def test_previous_refund_counts_toward_manual_review(db_session: Session, config
     first = Claim("REFUND_ONLY", "large", "large-a", CASH.seed, requested=10000)
     second = replace(first, requested=10001, goods=10001)
     script = [*conversation(first), *conversation(second)[:3]]
-    with TestClient(create_app(config, ScriptedFakeChatModel(script))) as web:
+    with TestClient(create_app(config, case_model(script, 4, reviews=2))) as web:
         web.post("/api/debug/reset-seed", json={"seed_file": first.seed}).raise_for_status()
         assert chat(web, "申请部分赔付").fsm_state == "AWAITING_USER_CONFIRM"
         receipt = chat(web, "确认")

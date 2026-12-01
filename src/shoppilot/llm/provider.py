@@ -1,7 +1,7 @@
 """Synchronous model boundary. Only the graph decides whether to execute a proposal."""
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -51,6 +51,21 @@ class ChatModelProtocol(Protocol):
     def invoke(
         self, messages: Messages, *, response_schema: type[BaseModel] | None = None
     ) -> AssistantReply: ...
+
+
+@dataclass(frozen=True)
+class DeferredChatModel:
+    """Resolve the role only if a checkpointed step actually needs a model."""
+
+    factory: Callable[[], ChatModelProtocol]
+
+    def bind_tools(self, tool_specs: Sequence[ToolSpec]) -> ChatModelProtocol:
+        return self.factory().bind_tools(tool_specs)
+
+    def invoke(
+        self, messages: Messages, *, response_schema: type[BaseModel] | None = None
+    ) -> AssistantReply:
+        return self.factory().invoke(messages, response_schema=response_schema)
 
 
 @dataclass(frozen=True)

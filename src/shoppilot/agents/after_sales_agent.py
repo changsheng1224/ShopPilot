@@ -55,6 +55,24 @@ def _restore(tools: SpecialistTools) -> AfterSalesState:
     return state
 
 
+def save_after_sales_slot(
+    slot: SubtaskSlot, state: AfterSalesState, status: SubtaskStatus
+) -> SubtaskSlot:
+    state.pop("candidate_reply", None)
+    # The parent supplies the current quota again for preparation and for settlement.
+    state.pop("session_write_count", None)
+    checkpoint = TypeAdapter(dict[str, JsonValue]).validate_python(state)
+    return slot.model_copy(
+        update={
+            "status": status,
+            "domain_state": checkpoint,
+            "order_id": state.get("bound_order_id") or state.get("order_hint"),
+            "item_id": state.get("bound_item_id") or state.get("item_hint"),
+            "order_version": state.get("bound_order_version"),
+        }
+    )
+
+
 def _project(
     slot: SubtaskSlot, state: AfterSalesState, facts: OutputFactContext
 ) -> SpecialistResult:
@@ -71,22 +89,10 @@ def _project(
         status = "completed"
     else:
         status = "awaiting_user"
-    state.pop("candidate_reply", None)
-    # The parent supplies the current quota again for preparation and for settlement.
-    state.pop("session_write_count", None)
     if facts.mutation_receipt and facts.mutation_receipt.entity_type == "order":
         state["bound_order_version"] = facts.mutation_receipt.new_version
-    checkpoint = TypeAdapter(dict[str, JsonValue]).validate_python(state)
-    checkpoint["allowed_amounts_cents"] = list(facts.allowed_amounts_cents)
-    saved = slot.model_copy(
-        update={
-            "status": status,
-            "domain_state": checkpoint,
-            "order_id": state.get("bound_order_id") or state.get("order_hint"),
-            "item_id": state.get("bound_item_id") or state.get("item_hint"),
-            "order_version": state.get("bound_order_version"),
-        }
-    )
+    saved = save_after_sales_slot(slot, state, status)
+    saved.domain_state["allowed_amounts_cents"] = list(facts.allowed_amounts_cents)
     if state.get("pending_proposal"):
         return SpecialistResult(saved)
     evidence = facts.model_dump(mode="json", exclude_none=True)
@@ -116,11 +122,26 @@ def _project(
 
 class AfterSalesAgent:
     def run(self, context: SpecialistContext) -> SpecialistResult:
+        result = self._advance(context, single_step=False)
+        assert isinstance(result, SpecialistResult)
+        return result
+
+    def advance_step(self, context: SpecialistContext) -> SpecialistResult | SubtaskSlot:
+        return self._advance(context, single_step=True)
+
+    def _advance(
+        self, context: SpecialistContext, *, single_step: bool
+    ) -> SpecialistResult | SubtaskSlot:
         tools = context.tools
         state = _restore(tools)
-        if state.get("pending_proposal") or state.get("fsm_state") == "EXECUTE_MUTATION":
+        if state.get("pending_proposal") or (
+            not single_step and state.get("fsm_state") == "EXECUTE_MUTATION"
+        ):
             raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "请先恢复已保存的售后提案。")
-        if context.turn_index <= state.get("turn_index", 0):
+        if context.turn_index < state.get("turn_index", 0) or (
+            context.turn_index == state.get("turn_index")
+            and (not single_step or state.get("reply"))
+        ):
             raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "售后确认需要新的买家轮次。")
         old = TypeAdapter(list[VisualEvidence]).validate_python(state.get("visual_evidences", []))
         images = {e.attachment_id: e for e in (*old, *context.visual_evidences)}
@@ -149,7 +170,11 @@ class AfterSalesAgent:
             prompt += "\n" + label + "：" + visual_evidence_for_prompt(image)
             if image.injection_risk == "high" or risk == "none":
                 risk = image.injection_risk
-        state, facts = tools.advance_after_sales(state, context.model, prompt, risk)
+        state, facts = tools.advance_after_sales(
+            state, context.model, prompt, risk, single_step=single_step
+        )
+        if single_step and not state.get("pending_proposal") and not state["reply"]:
+            return save_after_sales_slot(tools.slot, state, "active")
         return _project(tools.slot, state, facts)
 
 

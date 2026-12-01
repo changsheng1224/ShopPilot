@@ -1,27 +1,91 @@
-"""Own one complete buyer turn, from admission to the persisted graph response."""
+"""Project the Supervisor's completed turn onto the public chat contract."""
 
 from collections.abc import Callable
 from datetime import UTC, datetime
 
-from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.sqlite import SqliteSaver
+from pydantic import TypeAdapter
 from sqlalchemy.orm import Session
 
+from shoppilot.agents.aggregator import ModelFor
+from shoppilot.agents.supervisor import Supervisor, SupervisorState
 from shoppilot.config import Settings
 from shoppilot.contracts.common import MutationResult
-from shoppilot.contracts.config import PolicyConfig, load_policy_config
-from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
-from shoppilot.contracts.fsm import ChatRequest, ChatResponse, FsmTurnTrace
-from shoppilot.graphs.after_sales_fsm import build_after_sales_graph, invoke_after_sales_turn
-from shoppilot.graphs.checkpointer import session_turn_lock
+from shoppilot.contracts.config import PolicyConfig
+from shoppilot.contracts.fsm import ChatRequest, ChatResponse, FsmState, FsmTurnTrace
+from shoppilot.contracts.multi_agent import SubtaskOutput, SubtaskSlot, SupervisorTurnTrace
+from shoppilot.graphs.state import AfterSalesState
 from shoppilot.graphs.tool_binder import StateToolBinder
 from shoppilot.llm import ChatModelProtocol
-from shoppilot.services.queries_orders import get_user
-from shoppilot.tools import ToolContext
+from shoppilot.multimodal import VisionEvidenceParserProtocol, create_vision_evidence_parser
 
 
 def utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+def _display_state(slots: list[SubtaskSlot], trace: SupervisorTurnTrace) -> FsmState:
+    if any(s.status == "awaiting_user" and s.domain_state.get("order_card") for s in slots):
+        return "AWAITING_USER_CONFIRM"
+    if any(s.status == "escalated" for s in slots):
+        return "ESCALATED"
+    if (
+        trace.plan is None
+        or trace.plan.action == "clarify"
+        or any(s.status in ("active", "awaiting_user") for s in slots)
+    ):
+        return "INIT"
+    return "SETTLED" if any(s.status == "completed" for s in slots) else "INIT"
+
+
+def project_chat(state: SupervisorState, debug: bool) -> ChatResponse:
+    supervisor_trace = SupervisorTurnTrace.model_validate(state["turn_trace"])
+    current = [item.subtask_id for item in supervisor_trace.subtasks]
+    slots = [SubtaskSlot.model_validate(s) for s in state.get("subtask_slots", {}).values()]
+    by_id = {s.subtask_id: s for s in slots}
+    visible = [by_id[key] for key in current] + [
+        s
+        for s in slots
+        if s.subtask_id not in current and s.status in ("active", "awaiting_user", "escalated")
+    ]
+    published = state.get("published_subtasks", {})
+    outputs = tuple(
+        SubtaskOutput.model_validate(published[s.subtask_id])
+        for s in visible
+        if s.subtask_id in published
+    )
+    case = next(
+        (s for s in visible if s.domain == "after_sales" and s.domain_state.get("fsm_state")), None
+    )
+    fsm = (
+        TypeAdapter(AfterSalesState).validate_python(case.domain_state)
+        if case
+        else AfterSalesState()
+    )
+    fsm_state = fsm.get("fsm_state") or _display_state(visible, supervisor_trace)
+    raw_trace = fsm.get("turn_trace")
+    trace = (
+        FsmTurnTrace.model_validate(raw_trace)
+        if debug and raw_trace and raw_trace.get("turn_index") == state["turn_index"]
+        else None
+    )
+    receipt = fsm.get("mutation_receipt")
+    return ChatResponse(
+        session_id=state["session_id"],
+        reply=state["reply"],
+        fsm_state=fsm_state,
+        allowed_tools=StateToolBinder.allowed_tool_names(fsm_state, fsm.get("intent"))
+        if case
+        else (),
+        bound_order_id=fsm.get("bound_order_id"),
+        bound_item_id=fsm.get("bound_item_id"),
+        entity_id=MutationResult.model_validate(receipt).entity_id if receipt else None,
+        trace=trace,
+        supervisor_trace=supervisor_trace if debug else None,
+        subtasks=outputs or None,
+        checkout_drafts=tuple(o.checkout_draft for o in outputs if o.checkout_draft) or None,
+        dispute_bundle=next((o.dispute_bundle for o in outputs if o.dispute_bundle), None),
+    )
 
 
 class ChatService:
@@ -29,48 +93,22 @@ class ChatService:
         self,
         session_factory: Callable[[], Session],
         checkpointer: SqliteSaver,
-        chat_model: ChatModelProtocol,
+        chat_model: ChatModelProtocol | ModelFor,
         settings: Settings,
         *,
         policy: PolicyConfig | None = None,
         clock: Callable[[], datetime] = utc_now,
+        vision_parser: VisionEvidenceParserProtocol | None = None,
     ) -> None:
-        self._sessions = session_factory
-        self._policy = policy if policy is not None else load_policy_config()
-        self._clock = clock
-        self._graph = build_after_sales_graph(
-            chat_model, settings=settings, checkpointer=checkpointer
+        self.supervisor = Supervisor(
+            session_factory,
+            checkpointer,
+            chat_model if callable(chat_model) else lambda _: chat_model,
+            settings,
+            clock=clock,
+            policy=policy,
+            vision_parser=vision_parser or create_vision_evidence_parser(settings),
         )
 
     def chat(self, request: ChatRequest, *, debug_fsm: bool = False) -> ChatResponse:
-        with session_turn_lock(request.session_id), self._sessions() as session:
-            if get_user(session, request.user_id) is None:
-                raise ShopPilotDomainError(ErrorCode.NOT_FOUND, "未找到会话。")
-            cfg: RunnableConfig = {"configurable": {"thread_id": request.session_id}}
-            prior = self._graph.get_state(cfg)
-            state = invoke_after_sales_turn(
-                self._graph,
-                {
-                    "user_message": request.message,
-                    "turn_index": prior.values.get("turn_index", 0) + 1,
-                },
-                cfg,
-                ToolContext(
-                    session, now=self._clock(), policy=self._policy, actor_user_id=request.user_id
-                ),
-                prior=prior,
-            )
-            raw_receipt = state.get("mutation_receipt")
-            receipt = MutationResult.model_validate(raw_receipt) if raw_receipt else None
-            return ChatResponse(
-                session_id=request.session_id,
-                reply=state["reply"],
-                fsm_state=state["fsm_state"],
-                allowed_tools=StateToolBinder.allowed_tool_names(
-                    state["fsm_state"], state.get("intent")
-                ),
-                bound_order_id=state.get("bound_order_id"),
-                bound_item_id=state.get("bound_item_id"),
-                entity_id=receipt.entity_id if receipt else None,
-                trace=FsmTurnTrace.model_validate(state["turn_trace"]) if debug_fsm else None,
-            )
+        return project_chat(self.supervisor.turn(request), debug_fsm)

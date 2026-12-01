@@ -170,6 +170,7 @@ def run_after_sales_segment(
     budget: int,
     parent_risk: InjectionRisk,
     specialist_facts: str | None = None,
+    single_step: bool = False,
 ) -> tuple[AfterSalesState, OutputFactContext]:
     """Drive the same FSM nodes to a reply or a write barrier, under the parent's checkpoint."""
     if not context.actor_user_id or state.get("user_id") != context.actor_user_id:
@@ -195,6 +196,8 @@ def run_after_sales_segment(
             specialist_facts,
             draft_only=True,
         )
+        if single_step and len(visit.previous) >= settings.fsm_recursion_limit:
+            raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "售后步骤超出本轮上限。")
         if not visit.admit_input(settings.guardrail_max_input_chars):
             state = visit.finish()
             break
@@ -203,7 +206,7 @@ def run_after_sales_segment(
         if visit.state.get("injection_risk") != "none":
             visit.state["output_strict_mode"] = True
         state = run_node(visit)
-        if state.get("pending_proposal") or state["reply"]:
+        if single_step or state.get("pending_proposal") or state["reply"]:
             break
         if commit and state["fsm_state"] == "CHECK_ELIGIBILITY":
             visit.wait(fallback_reply="订单或报价已变化，请重新核验后确认。", event="recheck")

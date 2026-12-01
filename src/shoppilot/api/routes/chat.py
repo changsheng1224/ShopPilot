@@ -12,7 +12,7 @@ router = APIRouter()
 @router.post(
     "/api/chat",
     response_model_exclude_none=True,
-    responses={status: {"model": ApiErrorResponse} for status in (404, 409, 422, 503)},
+    responses={status: {"model": ApiErrorResponse} for status in (400, 404, 409, 422, 503)},
 )
 def chat(body: ChatRequest, request: Request, debug_fsm: bool = False) -> ChatResponse:
     service: ChatService = request.app.state.chat_service
