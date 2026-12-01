@@ -1,8 +1,9 @@
 """Supervisor interruption, resume and entity pre-checks on the multi-order seed."""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 from pydantic import JsonValue
@@ -19,15 +20,23 @@ from shoppilot.db.migrations import upgrade_head
 from shoppilot.db.models import AfterSales, Order, OrderItem
 from shoppilot.db.seeder import BuiltinSeed, builtin_seed_path, reset_and_load_seed
 from shoppilot.db.session import SessionLocal, create_db_engine
-from shoppilot.db.snapshot import export_db_snapshot
+from shoppilot.db.snapshot import Snapshot, export_db_snapshot
 from shoppilot.graphs.checkpointer import open_checkpointer
 from shoppilot.graphs.legacy_checkpoint import upgrade_slot_checkpoint
 from shoppilot.guardrails.input_guard import InputGuard
 from shoppilot.guardrails.output_guard import OutputComplianceGuard, OutputGuardOutcome
-from shoppilot.llm.fake import RoutedFakeChatModel, ScriptedStep
+from shoppilot.llm.fake import RoutedFakeChatModel, ScriptedStep, ScriptRoute
 from shoppilot.llm.provider import ToolCallProposal
 from shoppilot.multimodal import FakeVisionEvidenceParser
 from shoppilot.state.task_stack import TaskStack
+
+type Routes = dict[ScriptRoute, list[ScriptedStep]]
+
+
+def record(value: JsonValue) -> dict[str, JsonValue]:
+    if not isinstance(value, dict):
+        raise AssertionError(value)
+    return value
 
 
 def request(message: str) -> ChatRequest:
@@ -79,14 +88,14 @@ def refund_script(order_id: str, item_id: str) -> list[ScriptedStep]:
 
 
 class Site:
-    def __init__(self, db_url: str, checkpoint, now):
+    def __init__(self, db_url: str, checkpoint: Path, now: datetime) -> None:
         self.db_url = db_url
         self.checkpoint = checkpoint
         self.now = now
 
     @contextmanager
     def open(
-        self, models: ModelFor, *, clock=None
+        self, models: ModelFor, *, clock: Callable[[], datetime] | None = None
     ) -> Iterator[tuple[Supervisor, Engine]]:
         engine = create_db_engine(self.db_url)
         try:
@@ -107,7 +116,7 @@ class Site:
 
 
 @pytest.fixture
-def site(tmp_db_url: str, tmp_path) -> Site:
+def site(tmp_db_url: str, tmp_path: Path) -> Site:
     upgrade_head(tmp_db_url)
     engine = create_db_engine(tmp_db_url)
     try:
@@ -121,7 +130,7 @@ def site(tmp_db_url: str, tmp_path) -> Site:
 
 
 def test_interrupt_isolates_the_return_and_resume_confirms_only_that_order(site: Site) -> None:
-    opening = {
+    opening: Routes = {
         "planner": [
             step(
                 "dispatch",
@@ -155,7 +164,7 @@ def test_interrupt_isolates_the_return_and_resume_confirms_only_that_order(site:
                 "confirmation_snapshot"
             ]
         )
-    resume = {
+    resume: Routes = {
         "planner": [step("resume_frame", task("after_sales", "after_sales", "耳机退货"))],
         "after_sales": [
             ScriptedStep(structured={"action": "confirm"}),
@@ -174,7 +183,7 @@ def test_interrupt_isolates_the_return_and_resume_confirms_only_that_order(site:
 
 
 def test_shipped_order_cannot_resume_an_address_change(site: Site) -> None:
-    scripts = {
+    scripts: Routes = {
         "planner": [
             step("dispatch", task("address", "order", "改地址", explicit_order_id="pending-kit")),
             step(
@@ -212,7 +221,7 @@ def test_shipped_order_cannot_resume_an_address_change(site: Site) -> None:
 
 def test_expired_confirmation_and_cross_order_write_only_reshow(site: Site) -> None:
     clock = {"at": site.now}
-    scripts = {
+    scripts: Routes = {
         "planner": [
             step("dispatch", task("address", "order", "改地址", explicit_order_id="pending-kit")),
             step("interrupt_push", task("track", "order", "查物流")),
@@ -250,7 +259,7 @@ def test_cross_order_write_forces_the_suspended_card_to_be_confirmed_again(site:
         _add_paid_order(engine)
     finally:
         engine.dispose()
-    scripts = {
+    scripts: Routes = {
         "planner": [
             step("dispatch", task("address", "order", "改地址", explicit_order_id="pending-kit")),
             step("interrupt_push", task("cancel", "order", "取消订单", explicit_order_id="spare")),
@@ -286,7 +295,7 @@ def test_cross_order_write_forces_the_suspended_card_to_be_confirmed_again(site:
 
 
 def test_ambiguous_headphones_are_listed_and_a_choice_binds_that_order(site: Site) -> None:
-    scripts = {
+    scripts: Routes = {
         "planner": [
             step("dispatch", task("return", "after_sales", "退耳机", product_keyword="耳机")),
             step("continue", task("return", "after_sales", "退耳机")),
@@ -298,7 +307,8 @@ def test_ambiguous_headphones_are_listed_and_a_choice_binds_that_order(site: Sit
         assert "earbuds-black" in card["reply"] and "headset-white" in card["reply"]
         assert card["subtask_outputs"]["return"]["status"] == "awaiting_user"
         chosen = supervisor.turn(request("2"))
-        binding = chosen["subtask_slots"]["return"]["domain_state"]["active_binding"]
+        saved = record(chosen["subtask_slots"]["return"]["domain_state"])
+        binding = record(saved["active_binding"])
         assert binding["order_id"] == "earbuds-black"
         assert binding["binding_source"] == "disambiguation"
 
@@ -314,32 +324,33 @@ def test_risky_catalog_text_stays_out_of_the_choice_card(
         return original(text)
 
     monkeypatch.setattr(InputGuard, "inspect_external_text", inspect)
-    scripts = {
+    scripts: Routes = {
         "planner": [
             step("dispatch", task("return", "after_sales", "退货", product_keyword="耳机"))
         ],
     }
     with site.open(RoutedFakeChatModel(scripts).for_role) as (supervisor, _engine):
         card = supervisor.turn(request("退掉耳机"))
-    facts = card["subtask_outputs"]["return"]["structured_facts"]["disambiguation"]
+    saved = record(card["subtask_outputs"]["return"]["structured_facts"])
+    facts = saved["disambiguation"]
     rendered = card["reply"] + str(facts)
     assert "选项1" in rendered and "通勤" not in rendered and "头戴" not in rendered
     assert card["output_strict_mode"] is True
 
 
 def test_null_plan_clarifies_and_missing_clues_still_reach_the_domain(site: Site) -> None:
-    clarify = RoutedFakeChatModel(
-        {"planner": [ScriptedStep(structured={"action": None, "subtasks": []})]}
-    )
+    clarify_steps: Routes = {
+        "planner": [ScriptedStep(structured={"action": None, "subtasks": []})]
+    }
+    clarify = RoutedFakeChatModel(clarify_steps)
     with site.open(clarify.for_role) as (supervisor, _engine):
         reply = supervisor.turn(request("你好"))
         assert "请说明" in reply["reply"] and not reply["subtask_slots"]
-    continued = RoutedFakeChatModel(
-        {
-            "planner": [step("dispatch", task("after_sales", "after_sales", "退货"))],
-            "after_sales": refund_script("earbuds-black", "buds-line"),
-        }
-    )
+    continued_steps: Routes = {
+        "planner": [step("dispatch", task("after_sales", "after_sales", "退货"))],
+        "after_sales": refund_script("earbuds-black", "buds-line"),
+    }
+    continued = RoutedFakeChatModel(continued_steps)
     with site.open(continued.for_role) as (supervisor, _engine):
         supervisor.turn(request("我要退货"))
         assert continued.for_role("after_sales").recorded_calls
@@ -351,7 +362,7 @@ def test_after_sales_card_redisplays_after_a_write_on_another_order(site: Site) 
         _add_paid_order(engine)
     finally:
         engine.dispose()
-    opening = {
+    opening: Routes = {
         "planner": [
             step(
                 "dispatch",
@@ -376,7 +387,7 @@ def test_after_sales_card_redisplays_after_a_write_on_another_order(site: Site) 
                 "confirmation_snapshot"
             ]
         )
-    resume = {
+    resume: Routes = {
         "planner": [
             step("resume_frame", task("after_sales", "after_sales", "耳机退货")),
             step("continue", task("after_sales", "after_sales", "耳机退货")),
@@ -401,12 +412,14 @@ def test_after_sales_card_redisplays_after_a_write_on_another_order(site: Site) 
 def test_blocked_redisplay_keeps_the_reconfirm_flag(
     site: Site, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def blocked(self, candidate_reply: str, facts, **kwargs):
+    def blocked(
+        self: object, candidate_reply: str, facts: object, **kwargs: object
+    ) -> OutputGuardOutcome:
         del self, candidate_reply, facts, kwargs
         return OutputGuardOutcome(reply="这项服务暂时无法完成，请稍后再试。", decisions=())
 
     monkeypatch.setattr(OutputComplianceGuard, "enforce", blocked)
-    scripts = {
+    scripts: Routes = {
         "planner": [
             step("dispatch", task("address", "order", "改地址", explicit_order_id="pending-kit")),
             step("interrupt_push", task("track", "order", "查物流")),
@@ -437,7 +450,7 @@ def test_expedite_after_cancelling_another_order_keeps_the_suspended_version(sit
         _add_paid_order(engine)
     finally:
         engine.dispose()
-    scripts = {
+    scripts: Routes = {
         "planner": [
             step("dispatch", task("address", "order", "改地址", explicit_order_id="pending-kit")),
             step("interrupt_push", task("cancel", "order", "取消订单", explicit_order_id="spare")),
@@ -498,13 +511,14 @@ def test_v05_slots_upgrade_without_inventing_write_history(site: Site) -> None:
         max_open_frames=5,
     )
     assert stack.active_frame_id == "address"
-    assert stack.frames["address"].domain_state["order_card"]["order_id"] == "pending-kit"
+    card = record(stack.frames["address"].domain_state["order_card"])
+    assert card["order_id"] == "pending-kit"
     assert stack.frames["sales"].status == "completed"
     assert "sales" not in stack.frame_stack
     TaskStack.model_validate(stack.model_dump())
 
 
-def _snapshot(engine: Engine) -> dict[str, JsonValue]:
+def _snapshot(engine: Engine) -> Snapshot:
     with Session(engine) as session:
         return export_db_snapshot(session, include_idempotency=True)
 

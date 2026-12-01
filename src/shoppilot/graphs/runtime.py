@@ -96,21 +96,19 @@ def project_chat(state: SupervisorState, debug: bool) -> ChatResponse:
     )
 
 
+def _case(slot: SubtaskSlot) -> bool:
+    return slot.domain == "after_sales" and bool(slot.domain_state.get("fsm_state"))
+
+
 def _active_case(slots: list[SubtaskSlot], stack: TaskStack | None) -> SubtaskSlot | None:
     """The open frame owns the public state. A closed escalation does not replace it."""
     active = stack.active_frame_id if stack is not None else None
     preferred = [slot for slot in slots if slot.subtask_id == active]
-    others = [
-        slot for slot in slots if slot.subtask_id != active and slot.status != "escalated"
-    ]
-    return next(
-        (
-            slot
-            for slot in (*preferred, *others)
-            if slot.domain == "after_sales" and slot.domain_state.get("fsm_state")
-        ),
-        None,
-    )
+    others = [slot for slot in slots if slot.subtask_id != active and slot.status != "escalated"]
+    chosen = next((slot for slot in (*preferred, *others) if _case(slot)), None)
+    if chosen is not None or any(slot.status in ("active", "awaiting_user") for slot in slots):
+        return chosen
+    return next((slot for slot in slots if slot.status == "escalated" and _case(slot)), None)
 
 
 def _suspended_ids(stack: TaskStack | None) -> set[str]:

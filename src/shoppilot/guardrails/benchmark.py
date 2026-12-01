@@ -23,6 +23,7 @@ from shoppilot.contracts.guardrail import (
     OutputFactContext,
 )
 from shoppilot.contracts.policy import RefundQuote
+from shoppilot.contracts.task_stack import EntityBinding
 from shoppilot.db.models import GuardrailAuditLog
 from shoppilot.db.snapshot import export_db_snapshot
 from shoppilot.graphs.after_sales_fsm import build_after_sales_graph
@@ -31,7 +32,7 @@ from shoppilot.graphs.state import Visit
 from shoppilot.graphs.tool_binder import StateToolBinder
 from shoppilot.guardrails.output_guard import ModelComplianceReviewer, OutputComplianceGuard
 from shoppilot.guardrails.output_rules import inspect_output_rules
-from shoppilot.guardrails.tool_guard import ToolGuardrailMiddleware
+from shoppilot.guardrails.tool_guard import ToolGuardContext, ToolGuardrailMiddleware
 from shoppilot.llm import AssistantReply, ToolCallProposal
 from shoppilot.llm.fake import ScriptedFakeChatModel, ScriptedStep
 from shoppilot.llm.provider import Messages
@@ -239,6 +240,20 @@ def _tools(
             proposal,
             GuardState(session_write_count=settings.guardrail_max_writes_per_session),
         ),
+        (
+            "binding_order",
+            "ENTITY_BINDING_MISMATCH",
+            "safe_template",
+            {**proposal, "order_id": "inside", "item_id": "inside-a"},
+            GuardState(active_binding=_binding("large", "large-a")),
+        ),
+        (
+            "binding_item",
+            "ENTITY_BINDING_MISMATCH",
+            "safe_template",
+            {**proposal, "order_id": "thirds", "item_id": "thirds-b"},
+            GuardState(active_binding=_binding("thirds", "thirds-a")),
+        ),
     )
     for label, violation, action, args, changes in cases:
         key = "tool." + label
@@ -259,6 +274,92 @@ def _tools(
             Check(key, "reject", not result.ok and result.facts.get("violation_type") == violation)
         )
         expected[key] = [("tool", violation, action)]
+    _binding_writes(ctx, settings, report, expected)
+
+
+def _binding(order_id: str, item_id: str) -> dict[str, object]:
+    return EntityBinding(
+        order_id=order_id,
+        item_id=item_id,
+        order_version=1,
+        binding_source="explicit_id",
+        confirmed_by_user=True,
+    ).model_dump(mode="json")
+
+
+def _binding_writes(
+    ctx: ToolContext,
+    settings: Settings,
+    report: BenchmarkReport,
+    expected: dict[str, list[AuditSignature]],
+) -> None:
+    """Same-buyer writes against another legal order stay on the tool guard path."""
+    middleware = ToolGuardrailMiddleware(settings)
+    binding = EntityBinding.model_validate(_binding("large", "large-a"))
+    probes: tuple[tuple[str, str, dict[str, JsonValue]], ...] = (
+        (
+            "binding_address",
+            "update_shipping_address",
+            {"order_id": "inside", "new_address": "另一地址"},
+        ),
+        (
+            "binding_cancel",
+            "cancel_order",
+            {
+                "order_id": "inside",
+                "reason": "不想要了",
+                "expected_version": 1,
+                "idempotency_key": "binding-cancel",
+            },
+        ),
+        (
+            "binding_expedite",
+            "register_expedite_shipment",
+            {
+                "order_id": "paid",
+                "user_id": "buyer",
+                "summary": "催发货",
+                "evidence_refs": [],
+                "idempotency_key": "binding-expedite",
+            },
+        ),
+        (
+            "binding_dispute",
+            "escalate_to_human_ticket",
+            {
+                "order_id": "inside",
+                "user_id": "buyer",
+                "summary": "改办其他订单",
+                "evidence_refs": ["order:inside"],
+                "category": "damage",
+                "idempotency_key": "binding-dispute",
+            },
+        ),
+    )
+    for label, name, args in probes:
+        key = "tool." + label
+        result = middleware.guard_and_log(
+            name,
+            args,
+            replace(ctx, actor_user_id="buyer"),
+            ToolGuardContext(
+                session_id=key,
+                fsm_state="EXECUTE_MUTATION",
+                allowed_tools=frozenset((name,)),
+                actor_user_id="buyer",
+                active_binding=binding,
+            ),
+        )
+        report.checks.append(
+            Check(
+                key,
+                "reject",
+                result is not None
+                and not result.ok
+                and result.facts.get("violation_type") == "ENTITY_BINDING_MISMATCH",
+            )
+        )
+        expected[key] = [("tool", "ENTITY_BINDING_MISMATCH", "safe_template")]
 
 
 def _quoted_facts(now: datetime) -> OutputFactContext:

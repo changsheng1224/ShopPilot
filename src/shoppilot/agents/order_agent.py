@@ -227,6 +227,8 @@ def _propose(turn: SpecialistTurn, call: ToolCallProposal) -> SpecialistResult:
     else:
         proposal = RegistrationProposal.model_validate_json(wire, strict=True)
     if turn.slot.order_id and turn.slot.order_id != proposal.order_id:
+        # The guard records the cross-order write; this branch never commits the other order.
+        turn.context.tools.prepare(call)
         return turn.finish("awaiting_user", "办理订单与当前事项不一致，请核实订单号。")
     order = _verified_order(turn, proposal)
     if not isinstance(proposal, RegistrationProposal):
