@@ -34,6 +34,7 @@ from shoppilot.contracts.policy import RefundQuote
 from shoppilot.contracts.task_stack import EntityBinding
 from shoppilot.contracts.tool_scope import domain_tool_names
 from shoppilot.contracts.tools import ToolResult
+from shoppilot.db.models import SupportSession
 from shoppilot.guardrails.audit import record_guardrail_audit
 from shoppilot.llm import ToolCallProposal
 from shoppilot.pricing.refund import QuoteValidityError, verify_refund_quote
@@ -154,6 +155,9 @@ _CONFLICT = _Refusal(
 _BINDING = _Refusal(
     "tool.entity_binding", "ENTITY_BINDING_MISMATCH", code=ErrorCode.ENTITY_BINDING_MISMATCH
 )
+_OWNERSHIP = _Refusal(
+    "tool.ownership_lock", "OWNERSHIP_LOCKED", code=ErrorCode.OWNERSHIP_LOCKED
+)
 
 type CashProposal = ReturnProposal | RefundOnlyProposal
 type WriteProposal = AddressProposal | ExchangeProposal | CashProposal
@@ -203,6 +207,19 @@ def _binding_lock(tool: str, args: ReadModel, state: ToolGuardContext) -> _Refus
         or mismatched_item
     ):
         return _BINDING
+    return None
+
+
+def _write_locks(
+    tool: str, args: ReadModel, ctx: ToolContext, state: ToolGuardContext
+) -> _Refusal | None:
+    locked = _binding_lock(tool, args, state)
+    if locked is not None:
+        return locked
+    # A missing session row is still an AI turn. Only a recorded non-AI owner blocks writes.
+    row = ctx.session.get(SupportSession, state.session_id)
+    if row is not None and row.ownership_state != "AI_ACTIVE":
+        return _OWNERSHIP
     return None
 
 
@@ -466,7 +483,7 @@ class ToolGuardrailMiddleware:
         if tool.risk_level == "read":
             return None
         # After ownership is known and before quota or confirmation can authorize the write.
-        locked = _binding_lock(tool.name, args, state)
+        locked = _write_locks(tool.name, args, ctx, state)
         if locked is not None:
             return locked
         if state.slot is not None and isinstance(args, (CancelProposal, RegistrationProposal)):

@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 
 from shoppilot.contracts.dto import AfterSalesStatus
 from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
-from shoppilot.db.models import AfterSales, Order
+from shoppilot.db.models import AfterSales, Order, SupportSession
 
 
 def versioned_entity[T: (Order, AfterSales)](
@@ -47,6 +47,34 @@ def update_with_optimistic_lock(
     if session.scalar(select(pk).where(pk == entity_id)) is None:
         raise ShopPilotDomainError(ErrorCode.NOT_FOUND, f"{model.__tablename__} record not found.")
     raise ShopPilotDomainError(ErrorCode.VERSION_CONFLICT, "The stored version has changed.")
+
+
+def update_session_ownership(
+    session: Session,
+    session_id: str,
+    *,
+    expected_state: str,
+    expected_version: int,
+    ownership_state: str,
+    assigned_human_id: str | None = None,
+    handoff_reason_code: str | None = None,
+    clear_assignee: bool = False,
+) -> int | None:
+    values: dict[str, object] = {"ownership_state": ownership_state}
+    if clear_assignee or assigned_human_id is not None:
+        values["assigned_human_id"] = assigned_human_id
+    if handoff_reason_code is not None:
+        values["handoff_reason_code"] = handoff_reason_code
+    return session.scalar(
+        update(SupportSession)
+        .where(
+            SupportSession.session_id == session_id,
+            SupportSession.ownership_state == expected_state,
+            SupportSession.ownership_version == expected_version,
+        )
+        .values(**values, ownership_version=SupportSession.ownership_version + 1)
+        .returning(SupportSession.ownership_version)
+    )
 
 
 def ensure_order_unshipped(order: Order) -> None:
