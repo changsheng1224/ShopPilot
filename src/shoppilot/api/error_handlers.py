@@ -8,6 +8,7 @@ from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
 _DOMAIN_STATUS = {
     ErrorCode.NOT_FOUND: 404,
     ErrorCode.INVALID_STATE: 409,
+    ErrorCode.ENTITY_BINDING_MISMATCH: 409,
     ErrorCode.IDEMPOTENCY_CONFLICT: 409,
     ErrorCode.VERSION_CONFLICT: 409,
     ErrorCode.INSUFFICIENT_STOCK: 409,
@@ -32,6 +33,10 @@ def register_error_handlers(app: FastAPI) -> None:
             return _error(500, ErrorCode.INTERNAL_ERROR, "Internal server error.")
         if exc.error_code == ErrorCode.GUARDRAIL_BLOCKED:
             return _error(_DOMAIN_STATUS[exc.error_code], exc.error_code, "本次操作未获允许。")
+        if exc.error_code == ErrorCode.ENTITY_BINDING_MISMATCH:
+            return _error(
+                _DOMAIN_STATUS[exc.error_code], exc.error_code, "请重新核对要办理的订单或商品。"
+            )
         if exc.error_code == ErrorCode.LLM_UNAVAILABLE:
             return _error(
                 _DOMAIN_STATUS[exc.error_code], exc.error_code, "Model service unavailable."

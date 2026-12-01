@@ -78,6 +78,7 @@ def reset_and_load_seed(
 
 
 class BuiltinSeed(StrEnum):
+    MULTI_ORDER = "multi_order_cases.yaml"
     MULTI_AGENT = "multi_agent_cases.yaml"
     DEMO = "demo_base.yaml"
     POLICY_PRICING = "policy_pricing_cases.yaml"

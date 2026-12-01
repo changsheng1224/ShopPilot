@@ -152,6 +152,22 @@ class OrderSummaryDTO(ReadModel):
     created_at: datetime
 
 
+class OrderCandidateDTO(ReadModel):
+    order_id: Identifier
+    item_id: Identifier
+    sku_id: Identifier
+    product_id: Identifier
+    product_name: str
+    category: str
+    specs: FrozenStrMap
+    shop_id: Identifier
+    status: OrderStatus
+    paid_cents: Cents
+    version: Count
+    created_at: datetime
+    delivered_at: datetime | None
+
+
 class OrderDetailDTO(ReadModel):
     order_id: Identifier
     user_id: Identifier

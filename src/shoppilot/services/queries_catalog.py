@@ -11,6 +11,10 @@ from shoppilot.db.models import Coupon, Product, Sku, User, UserCoupon
 from shoppilot.services._query_support import check_nonnegative, exists_by_id, read_views
 
 
+def shop_exists(session: Session, shop_id: str) -> bool:
+    return exists_by_id(session, Product.shop_id, shop_id)
+
+
 def search_products(
     session: Session,
     *,

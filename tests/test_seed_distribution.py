@@ -17,6 +17,7 @@ def test_installed_wheel_runs_bundled_scenarios(tmp_path: Path) -> None:
     with ZipFile(wheel) as archive:
         assert {
             "shoppilot/seeds/demo_base.yaml",
+            "shoppilot/seeds/multi_order_cases.yaml",
             "shoppilot/seeds/multi_agent_cases.yaml",
             "shoppilot/agents/supervisor.py",
             "shoppilot/agents/aggregator.py",
@@ -156,7 +157,14 @@ def test_installed_wheel_runs_bundled_scenarios(tmp_path: Path) -> None:
             "    result = client.post('/api/debug/reset-seed', "
             "json={'seed_file':'policy_pricing_cases.yaml'})\n"
             "    result.raise_for_status()\n"
-            "    print(client.get('/api/debug/orders/bundle').json()['paid_cents'])",
+            "    assert client.get('/api/debug/orders/bundle').json()['paid_cents'] == 25600\n"
+            "    from shoppilot.db.seeder import BuiltinSeed\n"
+            "    client.post('/api/debug/reset-seed', "
+            "json={'seed_file': BuiltinSeed.MULTI_ORDER.value}).raise_for_status()\n"
+            "    for order in ('earbuds-black', 'headset-white'):\n"
+            "        detail = client.get('/api/debug/orders/' + order).json()\n"
+            "        assert detail['status'] == 'DELIVERED'\n"
+            "        print(detail['items'][0]['sku_id'])",
         ],
         cwd=tmp_path,
         env=env,
@@ -164,4 +172,4 @@ def test_installed_wheel_runs_bundled_scenarios(tmp_path: Path) -> None:
         text=True,
         check=True,
     )
-    assert api.stdout.strip() == "25600"
+    assert api.stdout.splitlines() == ["buds-black", "headset-white"]

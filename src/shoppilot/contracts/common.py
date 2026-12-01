@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, StringConstraints
 
@@ -7,6 +7,19 @@ from shoppilot.contracts.errors import ErrorCode
 # IDs and keys are opaque. Preserve their spelling when comparing or replaying requests.
 type Identifier = Annotated[StrictStr, StringConstraints(min_length=1, pattern=r"\S")]
 type Cents = Annotated[StrictInt, Field(ge=0)]
+
+
+type PositiveIndex = Annotated[StrictInt, Field(ge=1)]
+type AgentDomain = Literal["sales", "order", "after_sales", "dispute"]
+type FsmState = Literal[
+    "INIT",
+    "IDENTIFY_ORDER",
+    "CHECK_ELIGIBILITY",
+    "AWAITING_USER_CONFIRM",
+    "EXECUTE_MUTATION",
+    "SETTLED",
+    "ESCALATED",
+]
 
 
 class ReadModel(BaseModel):

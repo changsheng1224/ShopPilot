@@ -4,15 +4,16 @@ from typing import Annotated, Literal, Self
 
 from pydantic import Field, JsonValue, StrictInt, model_validator
 
+from shoppilot.contracts.common import AgentDomain as AgentDomain
 from shoppilot.contracts.common import Cents, Identifier, MutationResult, ReadModel
 from shoppilot.contracts.dto import OrderDetailDTO, ShipmentDTO
 from shoppilot.contracts.errors import ErrorCode
 from shoppilot.contracts.guard_decision import GuardrailDecision
 from shoppilot.contracts.multimodal import VisualEvidence
 from shoppilot.contracts.pricing import CheckoutDraft
+from shoppilot.contracts.task_stack import EntityClues
 from shoppilot.contracts.tools import ToolResult
 
-type AgentDomain = Literal["sales", "order", "after_sales", "dispute"]
 type SubtaskStatus = Literal[
     "active", "completed", "awaiting_user", "escalated", "abandoned", "error"
 ]
@@ -22,6 +23,7 @@ class SubtaskSpec(ReadModel):
     subtask_id: Identifier
     domain: AgentDomain
     goal: Identifier
+    entity_clues: EntityClues | None = None
     shared_facts: dict[str, JsonValue] = Field(default_factory=dict)
 
 

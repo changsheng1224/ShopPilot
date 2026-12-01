@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 from shoppilot.contracts.dto import (
     AfterSalesDTO,
     DisputeTicketDTO,
+    OrderCandidateDTO,
     OrderDetailDTO,
     OrderItemDTO,
     OrderStatus,
@@ -11,7 +12,16 @@ from shoppilot.contracts.dto import (
     ShipmentDTO,
     UserDTO,
 )
-from shoppilot.db.models import AfterSales, DisputeTicket, Order, OrderItem, Shipment, User
+from shoppilot.db.models import (
+    AfterSales,
+    DisputeTicket,
+    Order,
+    OrderItem,
+    Product,
+    Shipment,
+    Sku,
+    User,
+)
 from shoppilot.services._query_support import check_nonnegative, exists_by_id, read_views
 
 
@@ -55,6 +65,41 @@ def list_user_orders(
         orders.order_by(Order.created_at.desc(), Order.order_id).limit(limit),
         OrderSummaryDTO,
     )
+
+
+def list_user_order_candidates(
+    session: Session, user_id: str, *, shop_id: str | None = None, limit: int = 50
+) -> tuple[OrderCandidateDTO, ...]:
+    check_nonnegative(limit, "limit")
+    orders = select(Order.order_id).where(Order.user_id == user_id)
+    if shop_id is not None:
+        orders = orders.where(Order.shop_id == shop_id)
+    ordering = (Order.created_at.desc(), Order.order_id)
+    # Page orders before joining their lines so a page boundary cannot hide a sibling item.
+    query = (
+        select(
+            Order.order_id,
+            OrderItem.item_id,
+            Sku.sku_id,
+            Product.product_id,
+            Product.name.label("product_name"),
+            Product.category,
+            Sku.specs,
+            Order.shop_id,
+            Order.status,
+            OrderItem.paid_cents,
+            Order.version,
+            Order.created_at,
+            Order.delivered_at,
+        )
+        .select_from(Order)
+        .join(OrderItem, OrderItem.order_id == Order.order_id)
+        .join(Sku, Sku.sku_id == OrderItem.sku_id)
+        .join(Product, Product.product_id == Sku.product_id)
+        .where(Order.order_id.in_(orders.order_by(*ordering).limit(limit)))
+        .order_by(*ordering, OrderItem.item_id)
+    )
+    return read_views(session, query, OrderCandidateDTO)
 
 
 def _shipments(session: Session, order_id: str) -> tuple[ShipmentDTO, ...]:
