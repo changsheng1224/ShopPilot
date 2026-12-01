@@ -1,6 +1,7 @@
 """Find a buyer's open tasks, refresh them from the database, and prebind an explicit resume."""
 
 from dataclasses import dataclass
+from datetime import datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -11,7 +12,7 @@ from shoppilot.contracts.events import ServiceTaskDTO
 from shoppilot.contracts.fsm import ChatRequest
 from shoppilot.contracts.guardrail import GuardrailDecision
 from shoppilot.contracts.task_stack import EntityBinding, TaskFrame
-from shoppilot.db.models import AfterSales, Order, ServiceTask
+from shoppilot.db.models import AfterSales, Order, ServiceTask, TaskNotification
 from shoppilot.events.service_tasks import (
     after_sales_goal,
     after_sales_summary,
@@ -37,9 +38,11 @@ class ServiceResume:
 
 
 def prepare_service_resume(
-    session: Session, request: ChatRequest, *, new_session: bool
+    session: Session, request: ChatRequest, *, new_session: bool, now: datetime | None = None
 ) -> ServiceResume:
     """Refresh open tasks for a new session, or prebind the task the buyer explicitly chose."""
+    if request.wakeup_notification_id:
+        return _from_notification(session, request, now)
     if request.resume_service_task_id:
         chosen = _owned_task(session, request)
         refreshed = refresh_service_task(session, chosen)
@@ -107,6 +110,41 @@ def task_facts(tasks: list[object]) -> list[dict[str, object]]:
 def _open_rows(session: Session, user_id: str) -> list[ServiceTask]:
     rows = session.scalars(select(ServiceTask).where(ServiceTask.user_id == user_id))
     return [row for row in rows if business_still_open(row)]
+
+
+def _from_notification(
+    session: Session, request: ChatRequest, now: datetime | None
+) -> ServiceResume:
+    note = session.get(TaskNotification, request.wakeup_notification_id)
+    if note is None or note.user_id != request.user_id or note.audience != "buyer":
+        _audit_wakeup(session, request)
+        raise ShopPilotDomainError(ErrorCode.NOT_FOUND, "未找到可续办的事项。")
+    task = session.get(ServiceTask, note.task_id)
+    if task is None or task.user_id != request.user_id:
+        _audit_wakeup(session, request)
+        raise ShopPilotDomainError(ErrorCode.NOT_FOUND, "未找到可续办的事项。")
+    if note.read_at is None and now is not None:
+        note.read_at = now
+    refreshed = refresh_service_task(session, task)
+    _follow_session(session, refreshed, request.session_id)
+    shown = ServiceTaskDTO.model_validate(refreshed).model_copy(update={"summary": note.message})
+    return ServiceResume((shown,), _frame(refreshed))
+
+
+def _audit_wakeup(session: Session, request: ChatRequest) -> None:
+    record_guardrail_audit(
+        session,
+        session_id=request.session_id,
+        decision=GuardrailDecision(
+            layer="input",
+            allowed=False,
+            rule_id="input.wakeup_notification_ownership",
+            violation_type="IDOR",
+            latency_ms=0.0,
+            fallback_action="safe_template",
+        ),
+        blocked_content=request.wakeup_notification_id or "",
+    )
 
 
 def _owned_task(session: Session, request: ChatRequest) -> ServiceTask:

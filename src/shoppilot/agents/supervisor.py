@@ -680,10 +680,16 @@ class Supervisor:
                 return ownership_snapshot(closed)
 
     def _service_resume(self, request: ChatRequest, *, new_session: bool) -> ServiceResume:
-        if not new_session and request.resume_service_task_id is None:
+        if (
+            not new_session
+            and request.resume_service_task_id is None
+            and request.wakeup_notification_id is None
+        ):
             return ServiceResume()
         with self.sessions() as session:
-            prepared = prepare_service_resume(session, request, new_session=new_session)
+            prepared = prepare_service_resume(
+                session, request, new_session=new_session, now=self.clock()
+            )
             session.commit()
         return prepared
 
