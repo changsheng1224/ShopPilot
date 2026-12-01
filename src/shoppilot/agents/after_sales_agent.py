@@ -72,6 +72,8 @@ def _project(
     else:
         status = "awaiting_user"
     state.pop("candidate_reply", None)
+    # The parent supplies the current quota again for preparation and for settlement.
+    state.pop("session_write_count", None)
     if facts.mutation_receipt and facts.mutation_receipt.entity_type == "order":
         state["bound_order_version"] = facts.mutation_receipt.new_version
     checkpoint = TypeAdapter(dict[str, JsonValue]).validate_python(state)

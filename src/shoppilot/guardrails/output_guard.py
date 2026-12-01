@@ -105,7 +105,7 @@ class OutputComplianceGuard:
                     raise ValueError("Inconsistent output compliance decision.")
                 violation = review.violation_type
                 rule = "output.review"
-            except (ShopPilotDomainError, ValueError) as exc:
+            except (ShopPilotDomainError, TimeoutError, ValueError) as exc:
                 if (
                     isinstance(exc, ShopPilotDomainError)
                     and exc.error_code != ErrorCode.LLM_UNAVAILABLE
@@ -157,7 +157,12 @@ class OutputComplianceGuard:
         audit_session: Session,
         session_id: str,
         regenerate: Regenerate | None = None,
+        template_only: bool = False,
     ) -> OutputGuardOutcome:
+        if template_only:
+            return self.check_template(
+                candidate_reply, fact_context, audit_session=audit_session, session_id=session_id
+            )
         decision = self.evaluate(candidate_reply, fact_context)
         if decision.allowed:
             return OutputGuardOutcome(reply=candidate_reply, decisions=(decision,))
@@ -180,8 +185,11 @@ class OutputComplianceGuard:
             assert decision.violation_type is not None
             try:
                 rewrite = regenerate(_GUIDANCE[decision.violation_type], fact_context)
-            except ShopPilotDomainError as exc:
-                if exc.error_code != ErrorCode.LLM_UNAVAILABLE:
+            except (ShopPilotDomainError, TimeoutError) as exc:
+                if (
+                    isinstance(exc, ShopPilotDomainError)
+                    and exc.error_code != ErrorCode.LLM_UNAVAILABLE
+                ):
                     raise
             else:
                 blocked = rewrite.text

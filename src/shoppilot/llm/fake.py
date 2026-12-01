@@ -69,6 +69,8 @@ class RoutedFakeChatModel:
         self._models = {route: ScriptedFakeChatModel(steps) for route, steps in scripts.items()}
 
     def for_role(self, route: ScriptRoute) -> ScriptedFakeChatModel:
+        if isinstance(route, tuple) and route not in self._models:
+            route = route[0]
         try:
             return self._models[route]
         except KeyError:

@@ -44,6 +44,7 @@ class DomainToolRunner:
         self.guard = guard.model_copy(update={"allowed_tools": allowed & guard.allowed_tools})
         self.context = context
         self.slot = slot
+        self.calls: list[ToolResult] = []
         self.remaining = budget
         self.parent_tools = guard.allowed_tools
         self.middleware = ToolGuardrailMiddleware(settings)
@@ -186,11 +187,13 @@ class DomainToolRunner:
             self.remaining -= 1
         blocked = self.middleware.guard_and_log(call.name, call.args, self.context, guard)
         if blocked:
+            self.calls.append(blocked)
             return blocked
         (tool,) = select_tools(allowed_names=(call.name,))
         if tool.risk_level == "write":
             return guard.pending_slot(call.model_dump(mode="json"))
         result = invoke_tool(self.context, call.name, call.args)
+        self.calls.append(result)
         if result.ok:
             risk = InputGuard.inspect_external_text(json.dumps(result.facts, ensure_ascii=False))
             self.observe_risk(risk)
@@ -210,10 +213,13 @@ class DomainToolRunner:
             guard = guard.model_copy(update={"allowed_tools": frozenset()})
         blocked = self.middleware.guard_and_log(pending.name, pending.args, self.context, guard)
         if blocked:
+            self.calls.append(blocked)
             return blocked
         operation = operation_for_call(pending, guard)
         assert operation is not None  # Same server facts just passed the write guard.
-        return invoke_tool(self.context, pending.name, operation.wire)
+        result = invoke_tool(self.context, pending.name, operation.wire)
+        self.calls.append(result)
+        return result
 
 
 class SpecialistTools(Protocol):

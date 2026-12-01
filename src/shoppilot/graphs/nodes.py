@@ -191,7 +191,7 @@ def _settle(visit: Visit, result: ToolResult, card: ConfirmationSnapshot) -> Non
     ):
         escalate(visit, {"error_code": "INVALID_RECEIPT", "tool_name": result.tool_name})
         return
-    if not receipt.replayed:
+    if not visit.draft_only and not receipt.replayed:
         visit.state["session_write_count"] += 1
     visit.state.update(
         AfterSalesState(
