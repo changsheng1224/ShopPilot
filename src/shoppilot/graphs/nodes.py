@@ -22,7 +22,7 @@ from shoppilot.graphs.read_nodes import (
     handle_policy,
     read_node,
 )
-from shoppilot.graphs.state import AfterSalesState, Visit
+from shoppilot.graphs.state import AfterSalesState, Visit, eligibility_recheck
 from shoppilot.llm import ToolCallProposal
 
 
@@ -79,18 +79,7 @@ def _init(visit: Visit) -> None:
 
 
 def _recheck(visit: Visit) -> None:
-    visit.state.update(
-        AfterSalesState(
-            fsm_state="CHECK_ELIGIBILITY",
-            pending_proposal=None,
-            confirmation_snapshot=None,
-            eligibility_result=None,
-            refund_quote=None,
-            user_confirmed=False,
-            refund_cents=visit.state.get("requested_goods"),
-            shipping_refund_cents=visit.state.get("requested_shipping"),
-        )
-    )
+    visit.state.update(eligibility_recheck(visit.state))
     visit.event = "recheck"
 
 
