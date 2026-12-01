@@ -18,12 +18,19 @@ class StateToolBinder:
     middleware: ToolGuardrailMiddleware | None = None
 
     allowed_tool_names = staticmethod(state_tool_names)
+    permission_limit: frozenset[str] | None = None
+
+    def _allowed(self, node: FsmState, intent: AfterSalesIntent | None) -> tuple[str, ...]:
+        names = self.allowed_tool_names(node, intent)
+        if self.permission_limit is None:
+            return names
+        return tuple(name for name in names if name in self.permission_limit)
 
     def export_bound_tool_specs(
         self, fsm_state: FsmState, intent: AfterSalesIntent | None = None
     ) -> tuple[ToolSpec, ...]:
         specs = []
-        for name in self.allowed_tool_names(fsm_state, intent):
+        for name in self._allowed(fsm_state, intent):
             (tool,) = select_tools(allowed_names=(name,))
             schema = (
                 PROPOSAL_SCHEMAS[intent]
@@ -41,7 +48,7 @@ class StateToolBinder:
         self, state: GuardState, context: ToolContext, proposals: Sequence[ToolCallProposal]
     ) -> ToolResult:
         if self.middleware is not None:
-            allowed = frozenset(self.allowed_tool_names(state["fsm_state"], state.get("intent")))
+            allowed = frozenset(self._allowed(state["fsm_state"], state.get("intent")))
             return self._guarded_dispatch(self.middleware, state, context, proposals, allowed)
         if len(proposals) != 1:
             return ToolResult(
@@ -78,6 +85,15 @@ class StateToolBinder:
             policy_notice=notice,
         )
 
+    def check_pending(
+        self, state: GuardState, context: ToolContext, call: ToolCallProposal
+    ) -> ToolResult:
+        assert self.middleware is not None
+        allowed = frozenset(self._allowed(state["fsm_state"], state.get("intent")))
+        return self._guarded_dispatch(
+            self.middleware, state, context, [call], allowed, prepare=True
+        )
+
     def reject_unbound_call(
         self, state: GuardState, context: ToolContext, call: ToolCallProposal
     ) -> ToolResult:
@@ -92,6 +108,8 @@ class StateToolBinder:
         context: ToolContext,
         proposals: Sequence[ToolCallProposal],
         allowed: frozenset[str],
+        *,
+        prepare: bool = False,
     ) -> ToolResult:
         node = state["fsm_state"]
         call = proposals[0] if len(proposals) == 1 else None
@@ -136,4 +154,6 @@ class StateToolBinder:
                 )
             return blocked
         assert call is not None and (not write or wire is not None)
+        if prepare:
+            return ToolResult(ok=True, tool_name=name, risk_level="write")
         return invoke_tool(context, name, wire if write else call.args)

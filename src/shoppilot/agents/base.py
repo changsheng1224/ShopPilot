@@ -1,7 +1,7 @@
 """Shared specialist interface and the preparation/commit boundary for scoped tools."""
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 from shoppilot.config import Settings
@@ -11,12 +11,14 @@ from shoppilot.contracts.confirmation import (
     CancelConfirmationSnapshot,
     TicketRegistration,
 )
-from shoppilot.contracts.fsm import ConfirmationSnapshot
+from shoppilot.contracts.fsm import ConfirmationSnapshot, FsmTurnTrace
 from shoppilot.contracts.guardrail import InjectionRisk, OutputFactContext
 from shoppilot.contracts.multi_agent import SubtaskOutput, SubtaskSlot, SubtaskSpec
 from shoppilot.contracts.multimodal import VisualEvidence
 from shoppilot.contracts.tool_scope import domain_tool_names
 from shoppilot.contracts.tools import ToolResult
+from shoppilot.graphs.after_sales_fsm import run_after_sales_segment
+from shoppilot.graphs.state import AfterSalesState
 from shoppilot.guardrails.domain_facts import domain_output_facts
 from shoppilot.guardrails.input_guard import InputGuard, wrap_untrusted_text
 from shoppilot.guardrails.tool_guard import (
@@ -43,6 +45,7 @@ class DomainToolRunner:
         self.context = context
         self.slot = slot
         self.remaining = budget
+        self.parent_tools = guard.allowed_tools
         self.middleware = ToolGuardrailMiddleware(settings)
 
     def tool_specs(self) -> tuple[ToolSpec, ...]:
@@ -87,6 +90,67 @@ class DomainToolRunner:
     def actor_user_id(self) -> str | None:
         return self.guard.actor_user_id
 
+    def advance_after_sales(
+        self, state: AfterSalesState, model: ChatModelProtocol, facts: str, risk: InjectionRisk
+    ) -> tuple[AfterSalesState, OutputFactContext]:
+        if self.slot.domain != "after_sales" or self.slot.status not in ("active", "awaiting_user"):
+            raise ValueError("Expected an open after-sales task.")
+        if (state.get("session_id"), state.get("user_id"), state.get("specialist_subtask_id")) != (
+            self.session_id,
+            self.actor_user_id,
+            self.slot.subtask_id,
+        ):
+            raise ValueError("After-sales state belongs to another task.")
+        state["session_write_count"] = self.guard.session_write_count
+        next_state, output = run_after_sales_segment(
+            state,
+            model,
+            self.context,
+            self.middleware.settings,
+            allowed=self.parent_tools,
+            budget=self.remaining,
+            specialist_facts=facts,
+            parent_risk=risk,
+        )
+        trace = FsmTurnTrace.model_validate(next_state["turn_trace"])
+        used = sum(len(node.calls) for node in trace.nodes) + int(
+            bool(next_state.get("pending_proposal"))
+        )
+        self.remaining = max(0, self.remaining - used)
+        return next_state, output
+
+    def prepare_dispute_ticket(
+        self, slot: SubtaskSlot, ticket: TicketRegistration
+    ) -> ToolResult | SubtaskSlot:
+        if (self.slot.domain, slot.domain, slot.subtask_id) != (
+            "dispute",
+            "dispute",
+            self.slot.subtask_id,
+        ):
+            raise ValueError("Dispute registration belongs to another task.")
+        call = ToolCallProposal(
+            id="dispute",
+            name="escalate_to_human_ticket",
+            args={
+                "user_id": ticket.user_id,
+                "order_id": ticket.order_id,
+                "summary": ticket.summary,
+                "evidence_refs": list(ticket.evidence_refs),
+            },
+        )
+        return self._prepare(
+            call, self.guard.model_copy(update={"slot": slot, "registration": ticket})
+        )
+
+    def observe_risk(self, risk: InjectionRisk) -> None:
+        if risk == "high" or (risk == "medium" and self.guard.injection_risk == "none"):
+            self.guard = self.guard.model_copy(update={"injection_risk": risk})
+
+    def reject_unbound(self, call: ToolCallProposal) -> ToolResult:
+        result = self._prepare(call, self.guard.model_copy(update={"allowed_tools": frozenset()}))
+        assert isinstance(result, ToolResult) and not result.ok
+        return result
+
     def prepare_order_write(
         self,
         call: ToolCallProposal,
@@ -129,8 +193,7 @@ class DomainToolRunner:
         result = invoke_tool(self.context, call.name, call.args)
         if result.ok:
             risk = InputGuard.inspect_external_text(json.dumps(result.facts, ensure_ascii=False))
-            if risk == "high" or (risk == "medium" and self.guard.injection_risk == "none"):
-                self.guard = self.guard.model_copy(update={"injection_risk": risk})
+            self.observe_risk(risk)
         return result
 
     def output_facts(self, call: ToolCallProposal, result: ToolResult) -> OutputFactContext:
@@ -178,6 +241,14 @@ class SpecialistTools(Protocol):
         registration: TicketRegistration | None = None,
     ) -> ToolResult | SubtaskSlot: ...
 
+    def advance_after_sales(
+        self, state: AfterSalesState, model: ChatModelProtocol, facts: str, risk: InjectionRisk
+    ) -> tuple[AfterSalesState, OutputFactContext]: ...
+    def prepare_dispute_ticket(
+        self, slot: SubtaskSlot, ticket: TicketRegistration
+    ) -> ToolResult | SubtaskSlot: ...
+    def observe_risk(self, risk: InjectionRisk) -> None: ...
+    def reject_unbound(self, call: ToolCallProposal) -> ToolResult: ...
     def tool_specs(self) -> tuple[ToolSpec, ...]: ...
     def prepare(self, call: ToolCallProposal) -> ToolResult | SubtaskSlot: ...
     def output_facts(self, call: ToolCallProposal, result: ToolResult) -> OutputFactContext: ...
@@ -191,6 +262,7 @@ class SpecialistContext:
     tools: SpecialistTools
     model: ChatModelProtocol
     turn_index: int
+    raw_buyer_message: str = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.turn_index < 1:
@@ -200,6 +272,7 @@ class SpecialistContext:
             self.tools.slot.domain,
         ):
             raise ValueError("Specialist context belongs to another slot.")
+        object.__setattr__(self, "raw_buyer_message", self.buyer_message)
         object.__setattr__(
             self, "buyer_message", wrap_untrusted_text("buyer_message", self.buyer_message)
         )

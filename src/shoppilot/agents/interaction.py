@@ -57,7 +57,11 @@ class SpecialistTurn:
             [SystemMessage(content=instructions), *inputs], response_schema=schema
         )
         if reply.tool_calls:
-            raise ShopPilotDomainError(ErrorCode.LLM_UNAVAILABLE, "无法判定本轮办理意图。")
+            for call in reply.tool_calls:
+                self.context.tools.reject_unbound(call)
+            raise ShopPilotDomainError(
+                ErrorCode.TOOL_NOT_ALLOWED_IN_STATE, "提取办理意图时不允许调用工具。"
+            )
         return reply.parse_structured(schema)
 
     def tool_calls(self) -> Iterator[ToolCallProposal]:
