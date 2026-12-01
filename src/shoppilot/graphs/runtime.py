@@ -13,8 +13,14 @@ from shoppilot.agents.supervisor import Supervisor, SupervisorState
 from shoppilot.config import Settings
 from shoppilot.contracts.common import MutationResult
 from shoppilot.contracts.config import PolicyConfig
+from shoppilot.contracts.events import ServiceTaskDTO
 from shoppilot.contracts.fsm import ChatRequest, ChatResponse, FsmState, FsmTurnTrace
-from shoppilot.contracts.handoff import HumanDecideRequest, HumanDecisionAuditDTO, OwnershipState
+from shoppilot.contracts.handoff import (
+    HumanDecideRequest,
+    HumanDecisionAuditDTO,
+    OwnershipState,
+    SessionOwnershipDTO,
+)
 from shoppilot.contracts.multi_agent import SubtaskOutput, SubtaskSlot, SupervisorTurnTrace
 from shoppilot.contracts.task_stack import DisambiguationCard, TaskFrameSummary
 from shoppilot.graphs.state import AfterSalesState
@@ -97,6 +103,7 @@ def project_chat(state: SupervisorState, debug: bool) -> ChatResponse:
         disambiguation=_public_card(state),
         ownership_state=_ownership(state),
         handoff_id=_handoff_id(state),
+        pending_service_tasks=_pending_tasks(state),
     )
 
 
@@ -105,6 +112,13 @@ def _ownership(state: SupervisorState) -> OwnershipState | None:
     if value in {"AI_ACTIVE", "PENDING_HANDOFF", "HUMAN_OWNED", "RESOLVED"}:
         return cast(OwnershipState, value)
     return None
+
+
+def _pending_tasks(state: SupervisorState) -> tuple[ServiceTaskDTO, ...] | None:
+    raw = state.get("pending_service_tasks")
+    if not isinstance(raw, list) or not raw:
+        return None
+    return tuple(ServiceTaskDTO.model_validate(item) for item in raw)
 
 
 def _handoff_id(state: SupervisorState) -> str | None:
@@ -191,3 +205,6 @@ class ChatService:
     ) -> tuple[HumanDecisionAuditDTO, ChatResponse]:
         audit, state = self.supervisor.resume_from_human(session_id, body)
         return audit, project_chat(state, False)
+
+    def close_session(self, session_id: str, user_id: str) -> SessionOwnershipDTO:
+        return self.supervisor.close_buyer_session(session_id, user_id)

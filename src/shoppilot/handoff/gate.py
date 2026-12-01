@@ -286,6 +286,7 @@ def _approve(
         shipping_refund_cents=quote.shipping_refund_cents,
         reason="人工特批退款",
         reason_code=quote.reason_code,
+        support_session_id=_text(state.get("session_id")),
         human_approval=HumanApprovalOverride(
             human_agent_id=actor,
             approval_id=approval_id,

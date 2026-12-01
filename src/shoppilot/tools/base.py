@@ -24,6 +24,7 @@ class ToolContext:
     now: datetime | None = None
     policy: PolicyConfig | None = None
     actor_user_id: str | None = None
+    support_session_id: str | None = None
 
     def instant(self) -> datetime:
         return self.now if self.now is not None else datetime.now(UTC)

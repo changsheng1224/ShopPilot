@@ -17,6 +17,7 @@ from shoppilot.contracts.dto import (
 from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
 from shoppilot.contracts.policy import ReasonCode
 from shoppilot.db.models import AfterSales, DisputeTicket, Order, OrderItem, Sku
+from shoppilot.events.service_tasks import record_after_sales_task, record_dispute_task
 from shoppilot.services.idempotency import execute_idempotent
 from shoppilot.services.locking import (
     ensure_after_sales_transition,
@@ -346,6 +347,7 @@ def create_after_sales_request(
     quote_confirmation: dict[str, object] | None = None,
     policy: PolicyConfig | None = None,
     human_approval: HumanApprovalOverride | None = None,
+    support_session_id: str | None = None,
 ) -> MutationResult:
     def action() -> MutationResult:
         _require_text(order_id, item_id, reason)
@@ -363,7 +365,9 @@ def create_after_sales_request(
             raise ShopPilotDomainError(
                 ErrorCode.INVALID_STATE, "Unshipped orders cannot accept return or exchange."
             )
-        update_with_optimistic_lock(session, Order, order_id, expected_order_version, {})
+        order_version = update_with_optimistic_lock(
+            session, Order, order_id, expected_order_version, {}
+        )
         item = session.scalar(
             select(OrderItem)
             .where(OrderItem.item_id == item_id, OrderItem.order_id == order_id)
@@ -442,6 +446,17 @@ def create_after_sales_request(
                 version=1,
             )
         )
+        record_after_sales_task(
+            session,
+            user_id=order.user_id,
+            order_id=order_id,
+            item_id=item_id,
+            after_sales_id=request_id,
+            after_sales_type=after_sales_type,
+            status="APPLIED",
+            order_version=order_version,
+            support_session_id=support_session_id,
+        )
         return _receipt(idempotency_key, "after_sales", request_id, 1, reason)
 
     return execute_idempotent(
@@ -512,6 +527,7 @@ def advance_after_sales_status(
     expected_version: int,
     target_status: AfterSalesStatus,
     return_tracking_no: str | None = None,
+    support_session_id: str | None = None,
 ) -> MutationResult:
     def action() -> MutationResult:
         _require_text(after_sales_id)
@@ -536,6 +552,21 @@ def advance_after_sales_status(
             values["refund_id"] = uuid4().hex
         version = update_with_optimistic_lock(
             session, AfterSales, after_sales_id, expected_version, values
+        )
+        order = session.get(Order, request.order_id, populate_existing=True)
+        if order is None:
+            raise ShopPilotDomainError(ErrorCode.NOT_FOUND, "Order not found.")
+        record_after_sales_task(
+            session,
+            user_id=order.user_id,
+            order_id=request.order_id,
+            item_id=request.item_id,
+            after_sales_id=after_sales_id,
+            after_sales_type=request.after_sales_type,
+            status=target_status,
+            order_version=order.version,
+            support_session_id=support_session_id,
+            refunded=request.refund_id is not None,
         )
         return _receipt(idempotency_key, "after_sales", after_sales_id, version)
 
@@ -562,6 +593,7 @@ def create_dispute_ticket(
     category: str,
     summary: str,
     evidence_refs: Sequence[str],
+    support_session_id: str | None = None,
 ) -> MutationResult:
     if isinstance(evidence_refs, (str, bytes)) or not isinstance(evidence_refs, Sequence):
         raise ShopPilotDomainError(
@@ -590,6 +622,15 @@ def create_dispute_ticket(
                 evidence_refs=refs,
                 status="open",
             )
+        )
+        record_dispute_task(
+            session,
+            user_id=user_id,
+            order_id=order_id,
+            ticket_id=ticket_id,
+            category=category,
+            order_version=owned.version,
+            support_session_id=support_session_id,
         )
         return _receipt(idempotency_key, "dispute_ticket", ticket_id)
 

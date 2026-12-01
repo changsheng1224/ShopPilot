@@ -14,6 +14,7 @@ from shoppilot.contracts.handoff import (
     SessionOwnershipDTO,
 )
 from shoppilot.db.models import SessionMessage, SupportSession
+from shoppilot.events.service_tasks import close_conversation_tasks
 from shoppilot.services.locking import update_session_ownership
 
 type SessionActor = Literal["buyer", "human_agent"]
@@ -126,6 +127,7 @@ def resolve_session(
     )
     if version is None:
         raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "The session can no longer be closed.")
+    close_conversation_tasks(session, session_id)
     return _required(session, session_id)
 
 

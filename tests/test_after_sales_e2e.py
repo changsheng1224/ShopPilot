@@ -143,7 +143,7 @@ def check_confirmation(case: Claim, card: FsmTurnTrace, entity: str, changes: Sn
     assert set(changes) == (
         {"orders", "idempotency_records"}
         if case.intent == "CHANGE_ADDRESS"
-        else {"after_sales", "orders", "idempotency_records"}
+        else {"after_sales", "orders", "idempotency_records", "service_tasks"}
     )
     (receipt,) = changes["idempotency_records"].values()
     assert receipt["operation"] == "added"
@@ -164,6 +164,17 @@ def check_confirmation(case: Claim, card: FsmTurnTrace, entity: str, changes: Sn
         return
     assert changes["orders"] == {case.order: {"operation": "updated", "fields": fields}}
     assert set(changes["after_sales"]) == {entity}
+    (task,) = changes["service_tasks"].values()
+    assert task["operation"] == "added"
+    task_fields = {key: value["after"] for key, value in task["fields"].items()}
+    assert task_fields["after_sales_id"] == entity and task_fields["order_id"] == case.order
+    assert task_fields["application_state"] == "APPLIED"
+    assert task_fields["conversation_state"] == "ACTIVE"
+    assert (task_fields["fulfillment_state"], task_fields["settlement_state"]) == {
+        "RETURN_REFUND": ("RETURNING", "PENDING"),
+        "REFUND_ONLY": ("NONE", "PENDING"),
+        "EXCHANGE": ("RETURNING", "NONE"),
+    }[case.intent]
     added = changes["after_sales"][entity]
     assert added["operation"] == "added"
     row = {k: v["after"] for k, v in added["fields"].items()}

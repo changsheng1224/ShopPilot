@@ -166,7 +166,7 @@ def test_composite_photo_refund_and_replacement_to_sqlite(
     changes = diff_db_snapshots(
         before, export_db_snapshot(db_session, include_idempotency=True, include_audit=True)
     )
-    assert set(changes) == {"after_sales", "orders", "idempotency_records"}
+    assert set(changes) == {"after_sales", "orders", "idempotency_records", "service_tasks"}
     assert (
         set(changes["after_sales"]) == {done.entity_id} and len(changes["idempotency_records"]) == 1
     )

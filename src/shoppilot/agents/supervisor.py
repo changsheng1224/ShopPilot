@@ -35,7 +35,11 @@ from shoppilot.contracts.config import PolicyConfig
 from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
 from shoppilot.contracts.fsm import ChatRequest, FsmTurnTrace
 from shoppilot.contracts.guardrail import InjectionRisk
-from shoppilot.contracts.handoff import HumanDecideRequest, HumanDecisionAuditDTO
+from shoppilot.contracts.handoff import (
+    HumanDecideRequest,
+    HumanDecisionAuditDTO,
+    SessionOwnershipDTO,
+)
 from shoppilot.contracts.multi_agent import (
     AgentDomain,
     SpecialistTrace,
@@ -50,6 +54,7 @@ from shoppilot.contracts.task_stack import EntityClues, EntryContext, TaskFrame
 from shoppilot.contracts.tool_scope import DOMAIN_ALLOWED_TOOLS
 from shoppilot.contracts.tools import ToolResult
 from shoppilot.db.models import SupportSession
+from shoppilot.events.wakeup import ServiceResume, prepare_service_resume, task_facts
 from shoppilot.graphs.checkpointer import session_turn_lock
 from shoppilot.graphs.entry_guard import entry_for_turn, explicit_order_switch
 from shoppilot.graphs.legacy_checkpoint import LegacyTurn, read_legacy_turn
@@ -66,7 +71,11 @@ from shoppilot.handoff.gate import (
     remember_buyer_message,
     run_prepare_handoff,
 )
-from shoppilot.handoff.ownership import append_session_message
+from shoppilot.handoff.ownership import (
+    append_session_message,
+    ownership_snapshot,
+    resolve_session,
+)
 from shoppilot.llm.provider import DeferredChatModel
 from shoppilot.multimodal import VisionEvidenceParserProtocol
 from shoppilot.multimodal.parser import validate_image
@@ -78,6 +87,7 @@ from shoppilot.state import (
     active_ids,
     arrange_turn,
     load_stack,
+    push_frame,
     read_events,
     stack_payload,
 )
@@ -124,6 +134,8 @@ class TurnInput(TypedDict):
     explicit_entry: Wire | None
     handoff_request: NotRequired[Wire | None]
     handoff_prepared: NotRequired[bool]
+    pending_service_tasks: NotRequired[list[Wire]]
+    resume_frame: NotRequired[Wire | None]
 
 
 class SupervisorState(TypedDict, total=False):
@@ -163,6 +175,8 @@ class SupervisorState(TypedDict, total=False):
     handoff_id: str | None
     handoff_context: Wire
     ownership_state: str | None
+    pending_service_tasks: list[Wire]
+    resume_frame: Wire | None
 
 
 class WorkerInput(TypedDict):
@@ -404,6 +418,7 @@ def _planner_messages(stack: TaskStack, state: SupervisorState) -> list[tuple[st
         "entry_context": entry.model_dump(mode="json", exclude_none=True) if entry else None,
         "最近对话": state.get("messages", [])[-6:],
         "本轮图片类型": [image["kind"] for image in state["visual_evidences"]],
+        "pending_service_tasks": task_facts(list(state.get("pending_service_tasks") or [])),
     }
     return [
         ("system", _PLAN_SYSTEM),
@@ -474,6 +489,27 @@ def _redirect_entry(state: SupervisorState, plan: TaskDispatchPlan) -> TaskDispa
         subtasks=(spec.model_copy(update={"subtask_id": new_id, "entity_clues": clues}),),
     )
     return _annotate_entry(switched, inherited)
+
+
+def _resume_stack(state: SupervisorState, now: datetime, limit: int) -> SupervisorState:
+    raw = state.get("resume_frame")
+    if not isinstance(raw, dict) or state.get("frames"):
+        return SupervisorState()
+    stack = push_frame(
+        TaskStack(),
+        TaskFrame.model_validate(raw),
+        max_open_frames=limit,
+        turn_index=state["turn_index"],
+        now=now,
+        write_epoch=state.get("session_write_count", 0),
+    )
+    payload = stack_payload(stack)
+    return SupervisorState(
+        frames=cast(TaskMap, payload["frames"]),
+        active_frame_id=stack.active_frame_id,
+        frame_stack=list(stack.frame_stack),
+        co_active_frame_ids=list(stack.co_active_frame_ids),
+    )
 
 
 class Supervisor:
@@ -601,6 +637,13 @@ class Supervisor:
                     handoff_request=request_wire,
                     handoff_prepared=False,
                 )
+                resumed = self._service_resume(request, new_session=not previous.values)
+                if resumed.tasks:
+                    incoming["pending_service_tasks"] = [
+                        task.model_dump(mode="json") for task in resumed.tasks
+                    ]
+                if resumed.frame is not None:
+                    incoming["resume_frame"] = resumed.frame.model_dump(mode="json")
             try:
                 state = cast(
                     SupervisorState,
@@ -621,6 +664,28 @@ class Supervisor:
             if state.get("invalid_attachment"):
                 raise ShopPilotDomainError(ErrorCode.VALIDATION_ERROR, state["reply"])
             return state
+
+    def close_buyer_session(self, session_id: str, user_id: str) -> SessionOwnershipDTO:
+        with session_turn_lock(session_id):
+            with self.sessions() as session:
+                row = session.get(SupportSession, session_id)
+                if row is None or row.user_id != user_id:
+                    raise ShopPilotDomainError(ErrorCode.NOT_FOUND, "未找到会话。")
+                if row.ownership_state != "AI_ACTIVE":
+                    raise ShopPilotDomainError(
+                        ErrorCode.INVALID_STATE, "该会话不由买家关闭，请等待坐席结束。"
+                    )
+                closed = resolve_session(session, session_id, "buyer", user_id)
+                session.commit()
+                return ownership_snapshot(closed)
+
+    def _service_resume(self, request: ChatRequest, *, new_session: bool) -> ServiceResume:
+        if not new_session and request.resume_service_task_id is None:
+            return ServiceResume()
+        with self.sessions() as session:
+            prepared = prepare_service_resume(session, request, new_session=new_session)
+            session.commit()
+        return prepared
 
     def resume_from_human(
         self, session_id: str, body: HumanDecideRequest
@@ -791,7 +856,7 @@ class Supervisor:
         risk: InjectionRisk = (
             "high" if "high" in risks else "medium" if "medium" in risks else "none"
         )
-        return SupervisorState(
+        admitted = SupervisorState(
             notice=notice,
             invalid_attachment=invalid_attachment,
             worker_calls={},
@@ -812,6 +877,11 @@ class Supervisor:
                 turn_index=state["turn_index"], guardrail_events=(gate.decision,)
             ).model_dump(mode="json"),
         )
+        admitted.update(_resume_stack(state, self.clock(), self.settings.max_open_task_frames))
+        pending = state.get("pending_service_tasks")
+        if pending:
+            admitted["pending_service_tasks"] = pending
+        return admitted
 
     @staticmethod
     def _after_admission(state: SupervisorState) -> str:
@@ -933,7 +1003,13 @@ class Supervisor:
         quota: int,
         risk: InjectionRisk,
     ) -> DomainToolRunner:
-        context = ToolContext(session, actor_user_id=buyer, now=self.clock(), policy=self.policy)
+        context = ToolContext(
+            session,
+            actor_user_id=buyer,
+            now=self.clock(),
+            policy=self.policy,
+            support_session_id=thread,
+        )
         names = DOMAIN_ALLOWED_TOOLS[slot.domain]
         if slot.domain_state.get("pending_proposal"):
             guard = ToolGuardContext.from_slot(
