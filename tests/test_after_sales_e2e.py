@@ -143,7 +143,7 @@ def check_confirmation(case: Claim, card: FsmTurnTrace, entity: str, changes: Sn
     assert set(changes) == (
         {"orders", "idempotency_records"}
         if case.intent == "CHANGE_ADDRESS"
-        else {"after_sales", "orders", "idempotency_records"}
+        else {"after_sales", "orders", "idempotency_records", "service_tasks"}
     )
     (receipt,) = changes["idempotency_records"].values()
     assert receipt["operation"] == "added"
@@ -164,6 +164,17 @@ def check_confirmation(case: Claim, card: FsmTurnTrace, entity: str, changes: Sn
         return
     assert changes["orders"] == {case.order: {"operation": "updated", "fields": fields}}
     assert set(changes["after_sales"]) == {entity}
+    (task,) = changes["service_tasks"].values()
+    assert task["operation"] == "added"
+    task_fields = {key: value["after"] for key, value in task["fields"].items()}
+    assert task_fields["after_sales_id"] == entity and task_fields["order_id"] == case.order
+    assert task_fields["application_state"] == "APPLIED"
+    assert task_fields["conversation_state"] == "ACTIVE"
+    assert (task_fields["fulfillment_state"], task_fields["settlement_state"]) == {
+        "RETURN_REFUND": ("RETURNING", "PENDING"),
+        "REFUND_ONLY": ("NONE", "PENDING"),
+        "EXCHANGE": ("RETURNING", "NONE"),
+    }[case.intent]
     added = changes["after_sales"][entity]
     assert added["operation"] == "added"
     row = {k: v["after"] for k, v in added["fields"].items()}
@@ -320,13 +331,15 @@ def test_previous_refund_counts_toward_manual_review(db_session: Session, config
         db_session.rollback()
         result = chat(web, "再申请赔付 100.01 元", "subsequent")
         assert result.fsm_state == "ESCALATED" and result.trace
+        assert result.ownership_state == "PENDING_HANDOFF" and result.handoff_id
         (node,) = (n for n in result.trace.nodes if n.event == "require_human")
         decision = node.calls[0].result.facts
         assert decision["policy_rule_id"] == "REFUND_ABOVE_LIMIT"
         facts = decision["facts"]
         assert isinstance(facts, dict) and facts["cumulative_goods_cents"] == 20001
         followup = chat(web, "进度如何", "subsequent")
-        assert followup.reply == result.reply and followup.allowed_tools == ()
+        assert followup.ownership_state == "PENDING_HANDOFF"
+        assert "记下" in followup.reply and followup.trace is None
         assert (
             diff_db_snapshots(before, export_db_snapshot(db_session, include_idempotency=True))
             == {}

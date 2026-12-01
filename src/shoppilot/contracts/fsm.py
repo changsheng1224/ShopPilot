@@ -7,7 +7,9 @@ from pydantic import JsonValue, model_validator
 from shoppilot.contracts.common import Cents, Identifier, ReadModel
 from shoppilot.contracts.common import FsmState as FsmState
 from shoppilot.contracts.common import PositiveIndex as PositiveIndex
+from shoppilot.contracts.events import ServiceTaskDTO
 from shoppilot.contracts.guard_decision import GuardrailDecision
+from shoppilot.contracts.handoff import OwnershipState
 from shoppilot.contracts.multi_agent import (
     DisputeEvidenceBundle,
     SubtaskOutput,
@@ -130,6 +132,8 @@ class ChatRequest(ReadModel):
     message: Identifier
     attachments: tuple[ImageAttachment, ...] = ()
     entry_context: EntryContext | None = None
+    wakeup_notification_id: Identifier | None = None
+    resume_service_task_id: Identifier | None = None
 
 
 class ChatResponse(ReadModel):
@@ -148,3 +152,6 @@ class ChatResponse(ReadModel):
     active_frame_id: Identifier | None = None
     task_stack: tuple[TaskFrameSummary, ...] | None = None
     disambiguation: DisambiguationCard | None = None
+    ownership_state: OwnershipState | None = None
+    handoff_id: Identifier | None = None
+    pending_service_tasks: tuple[ServiceTaskDTO, ...] | None = None

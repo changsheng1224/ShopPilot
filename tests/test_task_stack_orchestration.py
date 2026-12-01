@@ -6,7 +6,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
-from pydantic import JsonValue
+from langchain_core.messages import convert_to_messages
+from pydantic import BaseModel, JsonValue
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
@@ -15,6 +16,7 @@ from shoppilot.agents.aggregator import ModelFor
 from shoppilot.config import Settings
 from shoppilot.contracts.confirmation import confirmation_business_args
 from shoppilot.contracts.fsm import ChatRequest, ConfirmationSnapshot
+from shoppilot.contracts.guardrail import OutputFactContext
 from shoppilot.contracts.multi_agent import SubtaskSlot
 from shoppilot.db.migrations import upgrade_head
 from shoppilot.db.models import AfterSales, Order, OrderItem
@@ -24,9 +26,13 @@ from shoppilot.db.snapshot import Snapshot, export_db_snapshot
 from shoppilot.graphs.checkpointer import open_checkpointer
 from shoppilot.graphs.legacy_checkpoint import upgrade_slot_checkpoint
 from shoppilot.guardrails.input_guard import InputGuard
-from shoppilot.guardrails.output_guard import OutputComplianceGuard, OutputGuardOutcome
-from shoppilot.llm.fake import RoutedFakeChatModel, ScriptedStep, ScriptRoute
-from shoppilot.llm.provider import ToolCallProposal
+from shoppilot.guardrails.output_guard import (
+    OutputComplianceGuard,
+    OutputGuardOutcome,
+    Regenerate,
+)
+from shoppilot.llm.fake import RoutedFakeChatModel, ScriptedFakeChatModel, ScriptedStep, ScriptRoute
+from shoppilot.llm.provider import AssistantReply, Messages, ToolCallProposal
 from shoppilot.multimodal import FakeVisionEvidenceParser
 from shoppilot.state.task_stack import TaskStack
 
@@ -155,7 +161,8 @@ def test_interrupt_isolates_the_return_and_resume_confirms_only_that_order(site:
         interrupted = supervisor.turn(request("先查一下订单 transit-bank 的物流"))
         assert interrupted["frames"]["after_sales"]["status"] == "suspended"
         assert "transit-bank" in interrupted["reply"] and "转运中心" in interrupted["reply"]
-        assert "是否继续办理此前挂起的【耳机退货】" in interrupted["reply"]
+        reply = interrupted["reply"]
+        assert reply.index("转运中心") < reply.index("是否继续办理此前挂起的【耳机退货】")
         assert "左耳没声音" not in interrupted["reply"]
         with Session(engine) as session:
             assert list(session.scalars(select(AfterSales))) == []
@@ -240,7 +247,7 @@ def test_expired_confirmation_and_cross_order_write_only_reshow(site: Site) -> N
         engine,
     ):
         supervisor.turn(request("修改待发货地址"))
-        supervisor.turn(request("先查充电宝"))
+        supervisor.turn(request("先查一下订单 transit-bank 的物流"))
         clock["at"] = site.now + timedelta(seconds=1801)
         before = _snapshot(engine)
         reshown = supervisor.turn(request("确认"))
@@ -412,11 +419,33 @@ def test_after_sales_card_redisplays_after_a_write_on_another_order(site: Site) 
 def test_blocked_redisplay_keeps_the_reconfirm_flag(
     site: Site, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    shown = {"count": 0}
+    original = OutputComplianceGuard.enforce
+
     def blocked(
-        self: object, candidate_reply: str, facts: object, **kwargs: object
+        self: OutputComplianceGuard,
+        candidate_reply: str,
+        fact_context: OutputFactContext,
+        *,
+        fallback_reply: str,
+        audit_session: Session,
+        session_id: str,
+        regenerate: Regenerate | None = None,
+        template_only: bool = False,
     ) -> OutputGuardOutcome:
-        del self, candidate_reply, facts, kwargs
-        return OutputGuardOutcome(reply="这项服务暂时无法完成，请稍后再试。", decisions=())
+        if "请重新确认这项办理" in candidate_reply and shown["count"] == 0:
+            shown["count"] += 1
+            return OutputGuardOutcome(reply="这项服务暂时无法完成，请稍后再试。", decisions=())
+        return original(
+            self,
+            candidate_reply,
+            fact_context,
+            fallback_reply=fallback_reply,
+            audit_session=audit_session,
+            session_id=session_id,
+            regenerate=regenerate,
+            template_only=template_only,
+        )
 
     monkeypatch.setattr(OutputComplianceGuard, "enforce", blocked)
     scripts: Routes = {
@@ -424,11 +453,14 @@ def test_blocked_redisplay_keeps_the_reconfirm_flag(
             step("dispatch", task("address", "order", "改地址", explicit_order_id="pending-kit")),
             step("interrupt_push", task("track", "order", "查物流")),
             step("resume_frame", task("address", "order", "改地址")),
+            step("continue", task("address", "order", "改地址")),
+            step("continue", task("address", "order", "改地址")),
         ],
         "order": [
             tool("update_shipping_address", order_id="pending-kit", new_address="乙路9号"),
             tool("get_order_detail", order_id="transit-bank"),
             ScriptedStep(),
+            ScriptedStep(structured={"action": "confirm"}),
         ],
     }
     clock = {"at": site.now}
@@ -442,6 +474,12 @@ def test_blocked_redisplay_keeps_the_reconfirm_flag(
         hidden = supervisor.turn(request("确认"))
         assert "请重新确认" not in hidden["reply"]
         assert hidden["frames"]["address"]["reconfirm_required"] is True
+        assert hidden["session_write_count"] == 0
+        again = supervisor.turn(request("确认"))
+        assert "请重新确认" in again["reply"] and "乙路9号" in again["reply"]
+        assert again["session_write_count"] == 0
+        done = supervisor.turn(request("确认"))
+        assert done["session_write_count"] == 1
 
 
 def test_expedite_after_cancelling_another_order_keeps_the_suspended_version(site: Site) -> None:
@@ -485,6 +523,145 @@ def test_expedite_after_cancelling_another_order_keeps_the_suspended_version(sit
             order = session.get(Order, "pending-kit")
             assert order is not None and order.version == 1
             assert order.shipping_address == "演练地址甲"
+
+
+class _RecordingPlanner(ScriptedFakeChatModel):
+    def __init__(self, steps: list[ScriptedStep]) -> None:
+        super().__init__(steps)
+        self.payloads: list[str] = []
+
+    def invoke(
+        self, messages: Messages, *, response_schema: type[BaseModel] | None = None
+    ) -> AssistantReply:
+        text = "\n".join(str(message.text) for message in convert_to_messages(messages))
+        self.payloads.append(text)
+        return super().invoke(messages, response_schema=response_schema)
+
+
+def test_planner_prompt_includes_suspended_frames_and_entry(site: Site) -> None:
+    scripts: Routes = {
+        "planner": [
+            step(
+                "dispatch",
+                task("after_sales", "after_sales", "耳机退货", explicit_order_id="earbuds-black"),
+            ),
+            step(
+                "interrupt_push",
+                task("track", "order", "查物流", explicit_order_id="transit-bank"),
+            ),
+            ScriptedStep(
+                structured={
+                    "action": "clarify",
+                    "clarification_question": "请说明您想继续办理哪一项业务。",
+                    "subtasks": [],
+                    "abandoned_subtask_ids": [],
+                }
+            ),
+        ],
+        "after_sales": refund_script("earbuds-black", "buds-line"),
+        "order": [tool("get_shipment_tracking", order_id="transit-bank"), ScriptedStep()],
+    }
+    routed = RoutedFakeChatModel(scripts)
+    planner = _RecordingPlanner(scripts["planner"])
+    routed._models["planner"] = planner
+    entry = {"entry_type": "order", "order_id": "earbuds-black"}
+    with site.open(routed.for_role) as (supervisor, _engine):
+        supervisor.turn(
+            ChatRequest(
+                session_id="conversation",
+                user_id="buyer",
+                message="退掉黑色耳机，左耳没声音",
+                entry_context=entry,
+            )
+        )
+        supervisor.turn(request("先查一下订单 transit-bank 的物流"))
+        supervisor.turn(request("还要办什么"))
+    payload = planner.payloads[-1]
+    assert '"status": "suspended"' in payload
+    assert '"frame_id": "after_sales"' in payload
+    assert "resume_frame" in payload
+    assert '"entry_context"' in payload and "earbuds-black" in payload
+    assert "entity_clues" in payload
+    assert "explicit_order_id" in payload
+
+
+def test_missing_clues_still_disambiguate_two_headphones(site: Site) -> None:
+    scripts: Routes = {
+        "planner": [step("dispatch", task("pick", "after_sales", "退耳机"))],
+    }
+    with site.open(RoutedFakeChatModel(scripts).for_role) as (supervisor, engine):
+        card = supervisor.turn(request("把耳机退了"))
+        assert card["disambiguation"] is not None
+        assert "129.00 元" in card["reply"] and "299.00 元" in card["reply"]
+        assert "12900" not in card["reply"] and "29900" not in card["reply"]
+        with Session(engine) as session:
+            assert list(session.scalars(select(AfterSales))) == []
+
+
+def test_address_shorthand_binds_the_whole_multi_item_order(site: Site) -> None:
+    scripts: Routes = {
+        "planner": [
+            step("dispatch", task("address", "order", "改址", explicit_order_id="pending-kit"))
+        ],
+        "order": [tool("update_shipping_address", order_id="pending-kit", new_address="乙路9号")],
+    }
+    with site.open(RoutedFakeChatModel(scripts).for_role) as (supervisor, _engine):
+        shown = supervisor.turn(request("帮我改址"))
+        assert "请选择要办理的订单" not in shown["reply"]
+        assert "pending-kit" in shown["reply"]
+        assert record(record(shown["frames"]["address"])["binding"])["item_id"] is None
+
+
+def test_bound_confirmation_refuses_to_switch_orders(site: Site) -> None:
+    scripts: Routes = {
+        "planner": [
+            step("dispatch", task("address", "order", "改地址", explicit_order_id="pending-kit")),
+            step("continue", task("address", "order", "改地址")),
+        ],
+        "order": [
+            tool("update_shipping_address", order_id="pending-kit", new_address="乙路9号"),
+            ScriptedStep(
+                structured={
+                    "action": "modify",
+                    "changes": {"order_id": "earbuds-black", "new_address": "丙路1号"},
+                }
+            ),
+        ],
+    }
+    with site.open(RoutedFakeChatModel(scripts).for_role) as (supervisor, engine):
+        supervisor.turn(request("把 pending-kit 的地址改成乙路9号"))
+        before = _snapshot(engine)
+        revised = supervisor.turn(request("改成订单 earbuds-black"))
+        slot = SubtaskSlot.model_validate(revised["subtask_slots"]["address"])
+        assert "新发起" in revised["reply"]
+        assert slot.order_id == "pending-kit"
+        assert record(slot.domain_state["active_binding"])["order_id"] == "pending-kit"
+        assert _snapshot(engine) == before
+
+
+def test_init_pause_accepts_a_second_order_binding(site: Site) -> None:
+    scripts: Routes = {
+        "planner": [
+            step("dispatch", task("after_sales", "after_sales", "售后")),
+            step("continue", task("after_sales", "after_sales", "售后")),
+        ],
+        "after_sales": [
+            ScriptedStep(structured={}),
+            *refund_script("earbuds-black", "buds-line"),
+        ],
+    }
+    with site.open(RoutedFakeChatModel(scripts).for_role) as (supervisor, _engine):
+        asked = supervisor.turn(
+            ChatRequest(
+                session_id="conversation",
+                user_id="buyer",
+                message="这个订单怎么售后",
+                entry_context={"entry_type": "order", "order_id": "earbuds-black"},
+            )
+        )
+        assert "退货退款" in asked["reply"]
+        followed = supervisor.turn(request("退货退款"))
+        assert "请确认" in followed["reply"]
 
 
 def test_v05_slots_upgrade_without_inventing_write_history(site: Site) -> None:

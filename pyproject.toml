@@ -1,6 +1,6 @@
 [project]
 name = "shoppilot"
-version = "0.6.0"
+version = "0.7.0"
 description = "Deterministic commerce services for a simulated customer support agent."
 requires-python = ">=3.12,<4"
 dependencies = [
@@ -29,6 +29,7 @@ packages = [
     { include = "seeds/multi_agent_cases.yaml", to = "shoppilot" },
     { include = "seeds/demo_base.yaml", to = "shoppilot" },
     { include = "seeds/policy_pricing_cases.yaml", to = "shoppilot" },
+    { include = "seeds/handoff_lifecycle_cases.yaml", to = "shoppilot" },
 ]
 include = [
     { path = "alembic.ini", format = "sdist" },

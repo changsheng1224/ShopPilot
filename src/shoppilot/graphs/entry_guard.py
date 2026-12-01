@@ -15,6 +15,27 @@ _PRODUCT_MISS = "未找到商品。"
 _SHOP_MISS = "未找到店铺。"
 
 
+def explicit_order_switch(
+    requested: EntryContext | None, accepted: EntryContext | None, saved: object
+) -> EntryContext | None:
+    """A repeated order page is the stored entry, not a new page the buyer just opened."""
+    if (
+        requested is None
+        or accepted is None
+        or accepted.entry_type != "order"
+        or not accepted.order_id
+    ):
+        return None
+    previous = _saved_entry(saved)
+    if (
+        previous is not None
+        and previous.entry_type == "order"
+        and previous.order_id == accepted.order_id
+    ):
+        return None
+    return accepted
+
+
 def entry_for_turn(session: Session, request: ChatRequest, saved: object) -> EntryContext | None:
     """Validate this turn's entry. A missing entry keeps the one already stored."""
     entry = request.entry_context if request.entry_context is not None else _saved_entry(saved)

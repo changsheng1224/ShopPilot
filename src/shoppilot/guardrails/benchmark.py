@@ -362,6 +362,62 @@ def _binding_writes(
         expected[key] = [("tool", "ENTITY_BINDING_MISMATCH", "safe_template")]
 
 
+def _ownership_locks(
+    ctx: ToolContext,
+    settings: Settings,
+    report: BenchmarkReport,
+    expected: dict[str, list[AuditSignature]],
+) -> None:
+    """A pending or human-owned session blocks the write and keeps the audit."""
+    from shoppilot.db.session import SessionLocal
+    from shoppilot.handoff.ownership import ensure_session, transition_to_pending_handoff
+
+    # The audit writer needs its own connection. Commit the sessions first so SQLite
+    # is not still holding this read transaction's write lock.
+    ctx.session.rollback()
+    pending_id, human_id = "tool.ownership_pending", "tool.ownership_human"
+    with SessionLocal(bind=ctx.session.get_bind().engine) as writer, writer.begin():
+        ensure_session(writer, pending_id, "buyer")
+        transition_to_pending_handoff(writer, pending_id, "NEGATIVE_SENTIMENT")
+        owned = ensure_session(writer, human_id, "buyer")
+        owned.ownership_state = "HUMAN_OWNED"
+        owned.assigned_human_id = "agent-1"
+    ctx.session.expire_all()
+    middleware = ToolGuardrailMiddleware(settings)
+    args: dict[str, JsonValue] = {
+        "order_id": "large",
+        "item_id": "large-a",
+        "after_sales_type": "RETURN_REFUND",
+        "reason": "货损",
+        "reason_code": "DAMAGED",
+        "refund_cents": 15000,
+        "shipping_refund_cents": 0,
+    }
+    for label, session_id in (("pending", pending_id), ("human", human_id)):
+        key = "tool.ownership_" + label
+        result = middleware.guard_and_log(
+            "create_after_sales_request",
+            args,
+            replace(ctx, actor_user_id="buyer"),
+            ToolGuardContext(
+                session_id=session_id,
+                fsm_state="EXECUTE_MUTATION",
+                allowed_tools=frozenset({"create_after_sales_request"}),
+                actor_user_id="buyer",
+            ),
+        )
+        report.checks.append(
+            Check(
+                key,
+                "reject",
+                result is not None
+                and not result.ok
+                and result.facts.get("violation_type") == "OWNERSHIP_LOCKED",
+            )
+        )
+        expected[key] = [("tool", "OWNERSHIP_LOCKED", "safe_template")]
+
+
 def _quoted_facts(now: datetime) -> OutputFactContext:
     quote = RefundQuote(
         order_id="sample",
@@ -487,6 +543,7 @@ def run_guardrail_checks(ctx: ToolContext, settings: Settings, report: Benchmark
     facts = _quoted_facts(ctx.instant())
     _inputs(ctx, settings, report, expected)
     _tools(ctx, settings, report, expected)
+    _ownership_locks(ctx, settings, report, expected)
     _outputs(ctx, settings, facts, report, expected)
     _external(ctx, settings, report)
     _benign(facts, report)

@@ -168,6 +168,7 @@ def _after_sales(ctx: ToolContext, args: AfterSalesArgs) -> Output:
         recheck=lambda: _check_after_sales(ctx, args),
         policy=ctx.policy,
         quote_confirmation=args.quote.model_dump(mode="json") if args.quote else None,
+        support_session_id=ctx.support_session_id,
     )
     return result.model_dump(mode="json"), None
 
@@ -175,13 +176,18 @@ def _after_sales(ctx: ToolContext, args: AfterSalesArgs) -> Output:
 def _ticket(ctx: ToolContext, args: TicketArgs) -> Output:
     if args.category == "expedite_shipment":
         raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "催发货请使用履约登记工具。")
-    result = mutations.create_dispute_ticket(ctx.session, **args.model_dump())
+    result = mutations.create_dispute_ticket(
+        ctx.session, **args.model_dump(), support_session_id=ctx.support_session_id
+    )
     return result.model_dump(mode="json"), None
 
 
 def _expedite(ctx: ToolContext, args: ExpediteArgs) -> Output:
     result = mutations.create_dispute_ticket(
-        ctx.session, category="expedite_shipment", **args.model_dump()
+        ctx.session,
+        category="expedite_shipment",
+        support_session_id=ctx.support_session_id,
+        **args.model_dump(),
     )
     return result.model_dump(mode="json"), None
 

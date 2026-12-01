@@ -26,6 +26,8 @@ def test_full_acceptance_matrix(capsys: pytest.CaptureFixture[str]) -> None:
         "tool.binding_cancel",
         "tool.binding_expedite",
         "tool.binding_dispute",
+        "tool.ownership_pending",
+        "tool.ownership_human",
         "output.refund",
         "output.address",
         "output.cancel",

@@ -23,9 +23,15 @@ def test_installed_wheel_runs_bundled_scenarios(tmp_path: Path) -> None:
             "shoppilot/agents/aggregator.py",
             "shoppilot/agents/base.py",
             "shoppilot/seeds/policy_pricing_cases.yaml",
+            "shoppilot/seeds/handoff_lifecycle_cases.yaml",
+            "shoppilot/db/alembic/versions/add_handoff_and_service_tasks.py",
             "shoppilot/contracts/commerce_rules.yaml",
             "shoppilot/db/alembic/versions/add_guardrail_audit_logs.py",
         }.issubset(archive.namelist())
+        migration = archive.read(
+            "shoppilot/db/alembic/versions/add_handoff_and_service_tasks.py"
+        ).decode()
+        assert 'revision = "0006_handoff_and_service_tasks"' in migration
         assert not any(name.startswith("seeds/") for name in archive.namelist())
 
     installed = tmp_path / "installed"
@@ -113,6 +119,21 @@ def test_installed_wheel_runs_bundled_scenarios(tmp_path: Path) -> None:
         check=True,
     )
     assert json.loads(policy_alias.stdout)["passed"] == 5
+    for entry, command_args in (
+        (command, ["events", "push", "--help"]),
+        (command, ["desk", "queue", "--help"]),
+        (chat, ["events", "push", "--help"]),
+        (chat, ["desk", "queue", "--help"]),
+    ):
+        listed = subprocess.run(
+            [str(entry), *command_args],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert listed.returncode == 0 and command_args[-2] in listed.stdout
     script = tmp_path / "steps.json"
     script.write_text(
         '{"planner":[{"structured":{"action":"clarify","clarification_question":"想办理什么业务？"}}]}',
@@ -153,7 +174,7 @@ def test_installed_wheel_runs_bundled_scenarios(tmp_path: Path) -> None:
             "from fastapi.testclient import TestClient\n"
             "from shoppilot.api.app import create_app\n"
             "with TestClient(create_app()) as client:\n"
-            "    assert client.get('/openapi.json').json()['info']['version'] == '0.6.0'\n"
+            "    assert client.get('/openapi.json').json()['info']['version'] == '0.7.0'\n"
             "    result = client.post('/api/debug/reset-seed', "
             "json={'seed_file':'policy_pricing_cases.yaml'})\n"
             "    result.raise_for_status()\n"

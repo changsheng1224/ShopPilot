@@ -1,15 +1,17 @@
 """Checkpointed planning, parallel specialist preparation and serial business settlement."""
 
 import json
+import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Annotated, TypedDict, cast
+from typing import Annotated, NotRequired, TypedDict, cast
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.errors import GraphInterrupt
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import get_runtime
-from langgraph.types import Send
+from langgraph.types import Command, Send, interrupt
 from pydantic import JsonValue, ValidationError
 from sqlalchemy.orm import Session
 
@@ -33,6 +35,11 @@ from shoppilot.contracts.config import PolicyConfig
 from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
 from shoppilot.contracts.fsm import ChatRequest, FsmTurnTrace
 from shoppilot.contracts.guardrail import InjectionRisk
+from shoppilot.contracts.handoff import (
+    HumanDecideRequest,
+    HumanDecisionAuditDTO,
+    SessionOwnershipDTO,
+)
 from shoppilot.contracts.multi_agent import (
     AgentDomain,
     SpecialistTrace,
@@ -43,15 +50,33 @@ from shoppilot.contracts.multi_agent import (
     TaskDispatchPlan,
 )
 from shoppilot.contracts.multimodal import ImageAttachment, VisualEvidence
-from shoppilot.contracts.task_stack import EntityClues, EntryContext
+from shoppilot.contracts.task_stack import EntityClues, EntryContext, TaskFrame
 from shoppilot.contracts.tool_scope import DOMAIN_ALLOWED_TOOLS
 from shoppilot.contracts.tools import ToolResult
+from shoppilot.db.models import SupportSession
+from shoppilot.events.wakeup import ServiceResume, prepare_service_resume, task_facts
 from shoppilot.graphs.checkpointer import session_turn_lock
-from shoppilot.graphs.entry_guard import entry_for_turn
+from shoppilot.graphs.entry_guard import entry_for_turn, explicit_order_switch
 from shoppilot.graphs.legacy_checkpoint import LegacyTurn, read_legacy_turn
 from shoppilot.guardrails.audit import record_guardrail_audit
 from shoppilot.guardrails.input_guard import InputGuard, wrap_untrusted_text
 from shoppilot.guardrails.tool_guard import ToolGuardContext
+from shoppilot.handoff.gate import (
+    BuyerAdmission,
+    admit_buyer_turn,
+    apply_human_decision,
+    handoff_trigger_from_state,
+    latest_handoff_id,
+    record_human_decision,
+    remember_buyer_message,
+    run_prepare_handoff,
+)
+from shoppilot.handoff.ownership import (
+    append_session_message,
+    ownership_snapshot,
+    resolve_session,
+)
+from shoppilot.handoff.triggers import note_planning_outcome
 from shoppilot.llm.provider import DeferredChatModel
 from shoppilot.multimodal import VisionEvidenceParserProtocol
 from shoppilot.multimodal.parser import validate_image
@@ -63,6 +88,7 @@ from shoppilot.state import (
     active_ids,
     arrange_turn,
     load_stack,
+    push_frame,
     read_events,
     stack_payload,
 )
@@ -70,6 +96,9 @@ from shoppilot.tools import ToolContext
 
 type Wire = dict[str, JsonValue]
 type TaskMap = dict[str, Wire]
+
+# Two sessions can finish a turn together. SQLite deadlocks if both read, then both write.
+_reply_write = threading.Lock()
 
 
 def _merge_tasks(previous: TaskMap, changes: TaskMap) -> TaskMap:
@@ -103,6 +132,11 @@ class TurnInput(TypedDict):
     turn_index: int
     attachments: list[Wire]
     entry_context: Wire | None
+    explicit_entry: Wire | None
+    handoff_request: NotRequired[Wire | None]
+    handoff_prepared: NotRequired[bool]
+    pending_service_tasks: NotRequired[list[Wire]]
+    resume_frame: NotRequired[Wire | None]
 
 
 class SupervisorState(TypedDict, total=False):
@@ -136,6 +170,14 @@ class SupervisorState(TypedDict, total=False):
     resume_prompt: str
     disambiguation: Wire | None
     entry_context: Wire | None
+    explicit_entry: Wire | None
+    handoff_request: Wire | None
+    handoff_prepared: bool
+    handoff_id: str | None
+    handoff_context: Wire
+    ownership_state: str | None
+    pending_service_tasks: list[Wire]
+    resume_frame: Wire | None
 
 
 class WorkerInput(TypedDict):
@@ -208,6 +250,8 @@ def _can_finish_saved_write(state: SupervisorState, next_nodes: tuple[str, ...])
 
 
 def _next(state: SupervisorState) -> str:
+    if handoff_trigger_from_state(state) is not None and not state.get("handoff_prepared"):
+        return "prepare_handoff"
     if state["turn_plan"] and not state["subtask_outputs"]:
         plan = TaskDispatchPlan.model_validate(state["turn_plan"])
         if (
@@ -350,9 +394,75 @@ def _entry_facts(spec: SubtaskSpec, entry: EntryContext) -> SubtaskSpec:
     return spec.model_copy(update={"shared_facts": facts})
 
 
-def _redirect_entry(state: SupervisorState, plan: TaskDispatchPlan) -> TaskDispatchPlan:
-    """A later order page naming another owned order pushes a new frame."""
+_PLAN_SYSTEM = (
+    "拆解为 sales 导购、order 履约、after_sales 售后或 dispute 争议。"
+    "只传本域需要的线索。续办沿用事项 ID，新事项使用新 ID。含糊时澄清。"
+    "继续当前事项用 continue，插话新事项用 interrupt_push，"
+    "切回挂起事项用 resume_frame，结束事项用 close_frame。"
+    "挂起帧的 status 为 suspended。切回挂起帧必须使用 resume_frame，禁止对挂起帧使用 continue。"
+    "completed、escalated、abandoned 表示事项已关闭，禁止复用其 ID。"
+    "仅查询已结案或已升级的售后进度可沿用其 ID。新的业务使用新 ID。"
+    "多张确认卡无法区分时先澄清。只有买家明确放弃才关闭其事项。"
+    "entity_clues 只从买家本轮原文提取：明确订单号写入 explicit_order_id，"
+    "子项写入 explicit_item_id，商品、规格、价格、状态和时间分别写入对应字段。"
+    "没有的线索留空。不要把会话入口里的订单号写成买家没有提及的 explicit_order_id。"
+)
+_RESUME_PREFIX = "是否继续办理此前挂起的"
+
+
+def _planner_messages(stack: TaskStack, state: SupervisorState) -> list[tuple[str, str]]:
     entry = _entry_model(state)
+    payload = {
+        "frames": [_frame_view(frame) for frame in stack.frames.values()],
+        "active_frame_id": stack.active_frame_id,
+        "frame_stack": list(stack.frame_stack),
+        "entry_context": entry.model_dump(mode="json", exclude_none=True) if entry else None,
+        "最近对话": state.get("messages", [])[-6:],
+        "本轮图片类型": [image["kind"] for image in state["visual_evidences"]],
+        "pending_service_tasks": task_facts(list(state.get("pending_service_tasks") or [])),
+    }
+    return [
+        ("system", _PLAN_SYSTEM),
+        ("user", wrap_untrusted_text("tool_fact", json.dumps(payload, ensure_ascii=False))),
+        ("user", wrap_untrusted_text("buyer_message", state["user_message"])),
+    ]
+
+
+def _frame_view(frame: TaskFrame) -> dict[str, JsonValue]:
+    view: dict[str, JsonValue] = {
+        "frame_id": frame.frame_id,
+        "domain": frame.domain,
+        "goal": frame.goal,
+        "status": frame.status,
+        "pending_disambiguation": frame.domain_state.get("pending_disambiguation") is True,
+    }
+    if frame.binding.order_id is not None:
+        view["order_id"] = frame.binding.order_id
+    if frame.binding.item_id is not None:
+        view["item_id"] = frame.binding.item_id
+    return view
+
+
+def _split_resume(notice: str, prompt: str) -> tuple[str, str]:
+    if notice.startswith(_RESUME_PREFIX):
+        if prompt and prompt != notice:
+            return "", f"{notice}\n{prompt}"
+        return "", notice or prompt
+    if prompt and prompt in notice:
+        kept = "\n".join(line for line in notice.split("\n") if line != prompt).strip()
+        return kept, prompt
+    return notice, prompt
+
+
+def _explicit_entry(state: SupervisorState) -> EntryContext | None:
+    raw = state.get("explicit_entry")
+    return EntryContext.model_validate(raw) if raw else None
+
+
+def _redirect_entry(state: SupervisorState, plan: TaskDispatchPlan) -> TaskDispatchPlan:
+    """Only an order page opened on this request can push aside the active frame."""
+    entry = _explicit_entry(state)
+    inherited = _entry_model(state)
     current = _active_order(state)
     spec = plan.subtasks[0] if len(plan.subtasks) == 1 else None
     if (
@@ -365,7 +475,7 @@ def _redirect_entry(state: SupervisorState, plan: TaskDispatchPlan) -> TaskDispa
         or current is None
         or current == entry.order_id
     ):
-        return _annotate_entry(plan, entry)
+        return _annotate_entry(plan, inherited)
     slots = state.get("subtask_slots", {})
     new_id = spec.subtask_id
     if new_id in slots:
@@ -379,7 +489,28 @@ def _redirect_entry(state: SupervisorState, plan: TaskDispatchPlan) -> TaskDispa
         action="interrupt_push",
         subtasks=(spec.model_copy(update={"subtask_id": new_id, "entity_clues": clues}),),
     )
-    return _annotate_entry(switched, entry)
+    return _annotate_entry(switched, inherited)
+
+
+def _resume_stack(state: SupervisorState, now: datetime, limit: int) -> SupervisorState:
+    raw = state.get("resume_frame")
+    if not isinstance(raw, dict) or state.get("frames"):
+        return SupervisorState()
+    stack = push_frame(
+        TaskStack(),
+        TaskFrame.model_validate(raw),
+        max_open_frames=limit,
+        turn_index=state["turn_index"],
+        now=now,
+        write_epoch=state.get("session_write_count", 0),
+    )
+    payload = stack_payload(stack)
+    return SupervisorState(
+        frames=cast(TaskMap, payload["frames"]),
+        active_frame_id=stack.active_frame_id,
+        frame_stack=list(stack.frame_stack),
+        co_active_frame_ids=list(stack.co_active_frame_ids),
+    )
 
 
 class Supervisor:
@@ -418,13 +549,21 @@ class Supervisor:
             ("aggregate", self._aggregate),
         ):
             graph.add_node(name, node, input_schema=SupervisorState)
+        graph.add_node("prepare_handoff", self._prepare_handoff, input_schema=SupervisorState)
+        graph.add_node("handoff_wait", self._handoff_wait, input_schema=SupervisorState)
+        graph.add_edge("prepare_handoff", "handoff_wait")
+        graph.add_edge("handoff_wait", END)
         graph.add_edge(START, "admit")
-        graph.add_conditional_edges("admit", self._after_admission, ["planner", "aggregate"])
         graph.add_conditional_edges(
-            "planner", _next, ["schedule", "single_after_sales", "aggregate"]
+            "admit", self._after_admission, ["planner", "aggregate", "prepare_handoff"]
         )
         graph.add_conditional_edges(
-            "single_after_sales", _next, ["single_after_sales", "commit_worker", "aggregate"]
+            "planner", _next, ["schedule", "single_after_sales", "aggregate", "prepare_handoff"]
+        )
+        graph.add_conditional_edges(
+            "single_after_sales",
+            _next,
+            ["single_after_sales", "commit_worker", "aggregate", "prepare_handoff"],
         )
         graph.add_conditional_edges("schedule", _route_batch)
         # All Sends in a superstep finish before this fan-in node schedules the next batch.
@@ -434,10 +573,12 @@ class Supervisor:
             graph.add_node(worker_name, self._work, input_schema=WorkerInput)
             graph.add_edge(worker_name, "collect")
         graph.add_conditional_edges(
-            "collect", _next, ["schedule", "single_after_sales", "commit_worker", "aggregate"]
+            "collect",
+            _next,
+            ["schedule", "single_after_sales", "commit_worker", "aggregate", "prepare_handoff"],
         )
         graph.add_conditional_edges(
-            "commit_worker", _next, ["commit_worker", "schedule", "aggregate"]
+            "commit_worker", _next, ["commit_worker", "schedule", "aggregate", "prepare_handoff"]
         )
         graph.add_edge("aggregate", END)
         self.graph = graph.compile(checkpointer=checkpointer)
@@ -457,42 +598,176 @@ class Supervisor:
                     raise ShopPilotDomainError(ErrorCode.NOT_FOUND, "未找到会话。")
             else:
                 config["metadata"] = {"initial_buyer": request.user_id}
+            saved_entry = previous.values.get("entry_context")
             with self.sessions() as session:
-                accepted = entry_for_turn(
-                    session, request, previous.values.get("entry_context")
-                )
+                accepted = entry_for_turn(session, request, saved_entry)
             if "turn_plan" not in previous.values:
                 legacy = read_legacy_turn(self.saver, config, request.user_id, request.session_id)
                 if legacy:
                     self._import_turn(config, legacy)
                     previous = self.graph.get_state(config)
             entry_wire = accepted.model_dump(mode="json") if accepted is not None else None
-            incoming = (
-                None
-                if previous.next
-                else TurnInput(
+            switch = explicit_order_switch(request.entry_context, accepted, saved_entry)
+            explicit_wire = switch.model_dump(mode="json") if switch is not None else None
+            prior = cast(SupervisorState, previous.values)
+            # A handoff pause also leaves next set. That is not a crashed turn.
+            interrupted = bool(previous.interrupts)
+            resuming_graph = bool(previous.next) and not interrupted
+            recovering_write = resuming_graph and _can_finish_saved_write(prior, previous.next)
+            if resuming_graph:
+                incoming: TurnInput | None = None
+            else:
+                with self.sessions() as session:
+                    admission = admit_buyer_turn(session, self.settings, request)
+                    session.commit()
+                if not admission.invoke_graph:
+                    return self._waiting_state(prior, request, admission)
+                request_wire = (
+                    admission.handoff_request.model_dump(mode="json")
+                    if admission.handoff_request is not None
+                    else None
+                )
+                incoming = TurnInput(
                     user_id=request.user_id,
                     session_id=request.session_id,
                     user_message=request.message,
                     turn_index=previous.values.get("turn_index", 0) + 1,
                     attachments=self._validated_attachments(request),
                     entry_context=entry_wire,
+                    explicit_entry=explicit_wire,
+                    handoff_request=request_wire,
+                    handoff_prepared=False,
                 )
-            )
-            prior = cast(SupervisorState, previous.values)
-            recovering_write = bool(previous.next) and _can_finish_saved_write(prior, previous.next)
-            state = cast(
-                SupervisorState,
-                self.graph.invoke(
-                    incoming,
-                    config,
-                    context=ExecutionContext(recovering_write=recovering_write),
-                    durability="sync",
-                ),
-            )
-            if state["invalid_attachment"]:
+                resumed = self._service_resume(request, new_session=not previous.values)
+                if resumed.tasks:
+                    incoming["pending_service_tasks"] = [
+                        task.model_dump(mode="json") for task in resumed.tasks
+                    ]
+                if resumed.frame is not None:
+                    incoming["resume_frame"] = resumed.frame.model_dump(mode="json")
+            try:
+                state = cast(
+                    SupervisorState,
+                    self.graph.invoke(
+                        incoming,
+                        config,
+                        context=ExecutionContext(recovering_write=recovering_write),
+                        durability="sync",
+                    ),
+                )
+            except GraphInterrupt:
+                state = cast(SupervisorState, dict(self.graph.get_state(config).values))
+            else:
+                snapshot = self.graph.get_state(config)
+                if snapshot.interrupts:
+                    state = cast(SupervisorState, dict(snapshot.values))
+            self._record_reply(request, state.get("reply", ""))
+            if state.get("invalid_attachment"):
                 raise ShopPilotDomainError(ErrorCode.VALIDATION_ERROR, state["reply"])
             return state
+
+    def close_buyer_session(self, session_id: str, user_id: str) -> SessionOwnershipDTO:
+        with session_turn_lock(session_id):
+            with self.sessions() as session:
+                row = session.get(SupportSession, session_id)
+                if row is None or row.user_id != user_id:
+                    raise ShopPilotDomainError(ErrorCode.NOT_FOUND, "未找到会话。")
+                if row.ownership_state != "AI_ACTIVE":
+                    raise ShopPilotDomainError(
+                        ErrorCode.INVALID_STATE, "该会话不由买家关闭，请等待坐席结束。"
+                    )
+                closed = resolve_session(session, session_id, "buyer", user_id)
+                session.commit()
+                return ownership_snapshot(closed)
+
+    def _service_resume(self, request: ChatRequest, *, new_session: bool) -> ServiceResume:
+        if (
+            not new_session
+            and request.resume_service_task_id is None
+            and request.wakeup_notification_id is None
+        ):
+            return ServiceResume()
+        with self.sessions() as session:
+            prepared = prepare_service_resume(
+                session, request, new_session=new_session, now=self.clock()
+            )
+            session.commit()
+        return prepared
+
+    def resume_from_human(
+        self, session_id: str, body: HumanDecideRequest
+    ) -> tuple[HumanDecisionAuditDTO, SupervisorState]:
+        config: RunnableConfig = {"configurable": {"thread_id": session_id}}
+        with session_turn_lock(session_id):
+            if not self.graph.get_state(config).interrupts:
+                raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "没有待恢复的人工挂起。")
+            with self.sessions() as session:
+                handoff_id = latest_handoff_id(session, session_id)
+                audit = record_human_decision(session, session_id, body, handoff_id)
+                session.commit()
+            payload = body.model_dump(mode="json")
+            payload["approval_id"] = audit.approval_id
+            state = cast(
+                SupervisorState,
+                self.graph.invoke(Command(resume=payload), config, durability="sync"),
+            )
+            self._record_reply_text(session_id, "", state.get("reply", ""))
+            return audit, state
+
+    def _waiting_state(
+        self, previous: SupervisorState, request: ChatRequest, admission: BuyerAdmission
+    ) -> SupervisorState:
+        state = cast(SupervisorState, dict(previous))
+        state["session_id"] = request.session_id
+        state["user_id"] = request.user_id
+        state["reply"] = admission.waiting_reply
+        state["ownership_state"] = admission.ownership_state
+        state["handoff_id"] = admission.handoff_id
+        state["invalid_attachment"] = False
+        # This message did not enter the graph, so it must not reuse the suspended trace.
+        index = int(state.get("turn_index") or 0) + 1
+        state["turn_index"] = index
+        state["turn_trace"] = SupervisorTurnTrace(turn_index=index).model_dump(mode="json")
+        return state
+
+    def _record_reply(self, request: ChatRequest, reply: str) -> None:
+        self._record_reply_text(request.session_id, request.message, reply, request.user_id)
+
+    def _record_reply_text(
+        self, session_id: str, buyer_text: str, reply: str, user_id: str = ""
+    ) -> None:
+        if buyer_text and not InputGuard.inspect_user_input(
+            buyer_text, max_chars=self.settings.guardrail_max_input_chars
+        ).decision.allowed:
+            buyer_text = ""
+        if not buyer_text and not reply:
+            return
+        with _reply_write, self.sessions() as session:
+            if buyer_text and user_id:
+                remember_buyer_message(session, session_id, user_id, buyer_text)
+            elif session.get(SupportSession, session_id) is None:
+                return
+            if reply:
+                append_session_message(session, session_id, "ai_agent", "ai", reply)
+            session.commit()
+
+    def _prepare_handoff(self, state: SupervisorState) -> SupervisorState:
+        with self.sessions() as session:
+            update = run_prepare_handoff(session, self.settings, self.models, state, self.clock())
+            session.commit()
+        return cast(SupervisorState, update)
+
+    def _handoff_wait(self, state: SupervisorState) -> SupervisorState:
+        # Resume restarts this node. Interrupt before any session, model or quote work.
+        resumed = cast(object, interrupt({"handoff_id": state.get("handoff_id")}))
+        if not isinstance(resumed, dict):
+            raise ShopPilotDomainError(ErrorCode.VALIDATION_ERROR, "人工裁决缺失。")
+        with self.sessions() as session:
+            update = apply_human_decision(
+                session, state, cast(dict[str, object], resumed), self.clock()
+            )
+            session.commit()
+        return cast(SupervisorState, update)
 
     def _validated_attachments(self, request: ChatRequest) -> list[Wire]:
         if (
@@ -588,7 +863,7 @@ class Supervisor:
         risk: InjectionRisk = (
             "high" if "high" in risks else "medium" if "medium" in risks else "none"
         )
-        return SupervisorState(
+        admitted = SupervisorState(
             notice=notice,
             invalid_attachment=invalid_attachment,
             worker_calls={},
@@ -609,51 +884,28 @@ class Supervisor:
                 turn_index=state["turn_index"], guardrail_events=(gate.decision,)
             ).model_dump(mode="json"),
         )
+        admitted.update(_resume_stack(state, self.clock(), self.settings.max_open_task_frames))
+        pending = state.get("pending_service_tasks")
+        if pending:
+            admitted["pending_service_tasks"] = pending
+        return admitted
 
     @staticmethod
     def _after_admission(state: SupervisorState) -> str:
-        return "aggregate" if state["notice"] else "planner"
+        if state["notice"]:
+            return "aggregate"
+        if state.get("handoff_request") and not state.get("handoff_prepared"):
+            return "prepare_handoff"
+        return "planner"
 
     def _plan(self, state: SupervisorState) -> SupervisorState:
         slots = state.get("subtask_slots", {})
-        summary = [
-            {k: slot.get(k) for k in ("subtask_id", "domain", "goal", "status", "order_id")}
-            for slot in slots.values()
-        ]
         try:
             reply = (
                 self.models("planner")
                 .bind_tools(())
                 .invoke(
-                    [
-                        (
-                            "system",
-                            "拆解为 sales 导购、order 履约、after_sales 售后或 dispute 争议。"
-                            "只传本域需要的线索。续办沿用事项 ID，新事项使用新 ID。含糊时澄清。"
-                            "继续当前事项用 continue，插话新事项用 interrupt_push，"
-                            "切回挂起事项用 resume_frame，结束事项用 close_frame。"
-                            "completed、escalated、abandoned 表示事项已关闭，禁止复用其 ID。"
-                            "仅查询已结案或已升级的售后进度可沿用其 ID。新的业务使用新 ID。"
-                            "多张确认卡无法区分时先澄清。只有买家明确放弃才关闭其事项。",
-                        ),
-                        (
-                            "user",
-                            wrap_untrusted_text(
-                                "tool_fact",
-                                json.dumps(
-                                    {
-                                        "事项": summary,
-                                        "最近对话": state.get("messages", [])[-6:],
-                                        "本轮图片类型": [
-                                            i["kind"] for i in state["visual_evidences"]
-                                        ],
-                                    },
-                                    ensure_ascii=False,
-                                ),
-                            ),
-                        ),
-                        ("user", wrap_untrusted_text("buyer_message", state["user_message"])),
-                    ],
+                    _planner_messages(self._loaded_stack(state), state),
                     response_schema=TaskDispatchPlan,
                 )
             )
@@ -703,7 +955,16 @@ class Supervisor:
             except ValueError:
                 plan = clarify
                 arranged = self._place(state, plan, session)
-        return SupervisorState(
+            trigger = note_planning_outcome(
+                session,
+                self.settings,
+                session_id=state["session_id"],
+                user_id=state["user_id"],
+                clarified=plan.action == "clarify",
+                progressed=bool(plan.subtasks),
+            )
+            session.commit()
+        result = SupervisorState(
             turn_plan=plan.model_dump(mode="json"),
             subtask_slots=cast(TaskMap, arranged.slots),
             subtask_outputs=cast(TaskMap, arranged.outputs),
@@ -717,6 +978,9 @@ class Supervisor:
             disambiguation=arranged.disambiguation,
             resume_prompt=arranged.notice,
         )
+        if trigger is not None:
+            result["handoff_request"] = trigger.model_dump(mode="json")
+        return result
 
     def _place(
         self, state: SupervisorState, plan: TaskDispatchPlan, session: Session
@@ -758,7 +1022,13 @@ class Supervisor:
         quota: int,
         risk: InjectionRisk,
     ) -> DomainToolRunner:
-        context = ToolContext(session, actor_user_id=buyer, now=self.clock(), policy=self.policy)
+        context = ToolContext(
+            session,
+            actor_user_id=buyer,
+            now=self.clock(),
+            policy=self.policy,
+            support_session_id=thread,
+        )
         names = DOMAIN_ALLOWED_TOOLS[slot.domain]
         if slot.domain_state.get("pending_proposal"):
             guard = ToolGuardContext.from_slot(
@@ -913,9 +1183,7 @@ class Supervisor:
             [s.subtask_id for s in plan.subtasks] + list(plan.abandoned_subtask_ids) if plan else []
         )
         stack, prompt = absorb_completed(self._loaded_stack(state), state.get("subtask_slots", {}))
-        notice = state["notice"]
-        if prompt and prompt not in notice:
-            notice = f"{notice}\n{prompt}".strip()
+        notice, closing = _split_resume(state["notice"], prompt)
         outputs = [SubtaskOutput.model_validate(state["subtask_outputs"][key]) for key in ids]
         strict = state["output_strict_mode"] or any(
             o.structured_facts.get("injection_risk") in ("medium", "high")
@@ -926,6 +1194,7 @@ class Supervisor:
             reply, decisions, sections = self.aggregator.render(
                 outputs,
                 notice=notice,
+                closing=closing,
                 strict=strict,
                 templates_only=get_runtime(ExecutionContext).context["recovering_write"]
                 or plan is None,
@@ -964,5 +1233,5 @@ class Supervisor:
             active_frame_id=stack.active_frame_id,
             frame_stack=list(stack.frame_stack),
             co_active_frame_ids=list(stack.co_active_frame_ids),
-            resume_prompt=prompt,
+            resume_prompt=closing,
         )

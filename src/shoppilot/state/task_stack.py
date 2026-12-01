@@ -172,6 +172,11 @@ def close_frame(
 
 def _recheck_case(frame: TaskFrame, version: int) -> TaskFrame:
     state = TypeAdapter(AfterSalesState).validate_python(frame.domain_state, strict=True)
+    early = state.get("fsm_state") in (None, "INIT", "IDENTIFY_ORDER")
+    entered = bool(state.get("bound_order_id") and state.get("intent"))
+    # A paused intake has no case to recompute. Refreshing the binding version is enough.
+    if early and not entered:
+        return frame
     return frame.model_copy(
         update={
             "reconfirm_required": False,

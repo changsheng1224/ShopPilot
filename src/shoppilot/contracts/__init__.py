@@ -1,5 +1,11 @@
 """Shared business contracts."""
 
+from shoppilot.contracts.events import (
+    BusinessEventRequest,
+    BusinessEventResult,
+    ServiceTaskDTO,
+    TaskNotificationDTO,
+)
 from shoppilot.contracts.fsm import (
     AfterSalesIntent,
     ChatRequest,
@@ -25,6 +31,17 @@ from shoppilot.contracts.guardrail import (
     OutputFactContext,
     derive_allowed_amounts_cents,
 )
+from shoppilot.contracts.handoff import (
+    ClaimSessionRequest,
+    DeskQueueItem,
+    HandoffPackage,
+    HumanDecideRequest,
+    HumanDecisionAuditDTO,
+    HumanReplyRequest,
+    OwnershipState,
+    SessionMessageDTO,
+    SessionOwnershipDTO,
+)
 from shoppilot.contracts.multi_agent import (
     AgentDomain,
     DisputeEvidenceBundle,
@@ -49,6 +66,19 @@ from shoppilot.contracts.task_stack import (
 )
 
 __all__ = [
+    "BusinessEventRequest",
+    "BusinessEventResult",
+    "ClaimSessionRequest",
+    "DeskQueueItem",
+    "HandoffPackage",
+    "HumanDecideRequest",
+    "HumanDecisionAuditDTO",
+    "HumanReplyRequest",
+    "OwnershipState",
+    "ServiceTaskDTO",
+    "SessionMessageDTO",
+    "SessionOwnershipDTO",
+    "TaskNotificationDTO",
     "DisambiguationCard",
     "DisambiguationOption",
     "EntityBinding",

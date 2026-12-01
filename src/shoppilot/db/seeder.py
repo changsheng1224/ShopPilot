@@ -9,13 +9,12 @@ from importlib.resources import files
 from pathlib import Path
 
 import yaml
-from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
 from shoppilot.config import Settings, require_resettable_env
 from shoppilot.contracts.common import ReadModel
 from shoppilot.db.migrations import upgrade_head
-from shoppilot.db.models import Base, GuardrailAuditLog
+from shoppilot.db.models import Base
 from shoppilot.db.seed_schema import BusinessSeedFile
 from shoppilot.db.session import SessionLocal, create_db_engine
 from shoppilot.db.snapshot import compute_db_state_hash, export_db_snapshot
@@ -52,20 +51,20 @@ def reset_and_load_seed(
     seed = _load_seed(seed_path_or_data)
     rows = seed.database_rows()
     rows["idempotency_records"] = []
-    tables = [table for table in Base.metadata.sorted_tables if table.name in rows]
+    # Delete every mapped table, including operational rows the seed file does not list.
+    # Seed order is parents first; deletion must be the reverse so foreign keys hold.
+    tables = list(Base.metadata.sorted_tables)
     try:
-        # Flush before replacing rows so commit cannot reintroduce old pending ORM objects.
         session.flush()
         connection = session.connection()
-        connection.execute(delete(GuardrailAuditLog))
         for table in reversed(tables):
             connection.execute(table.delete())
         for table in tables:
-            records = rows[table.name]
+            records = rows.get(table.name, [])
             if records:
                 connection.execute(table.insert(), records)
         result = SeedLoadResult(
-            row_counts={table.name: len(rows[table.name]) for table in tables},
+            row_counts={name: len(records) for name, records in rows.items()},
             anchor_time=seed.anchor_time,
             db_state_hash=compute_db_state_hash(export_db_snapshot(session)),
         )
@@ -82,6 +81,7 @@ class BuiltinSeed(StrEnum):
     MULTI_AGENT = "multi_agent_cases.yaml"
     DEMO = "demo_base.yaml"
     POLICY_PRICING = "policy_pricing_cases.yaml"
+    HANDOFF_LIFECYCLE = "handoff_lifecycle_cases.yaml"
 
 
 def builtin_seed_path(seed: BuiltinSeed) -> Path:

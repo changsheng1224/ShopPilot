@@ -100,7 +100,12 @@ def test_field_diff_after_real_writes_and_reset(db_session: Session, settings: S
     )
     after = export_db_snapshot(db_session)
     diff = diff_db_snapshots(before, after)
-    assert set(diff) == {"orders", "after_sales"}
+    assert set(diff) == {"orders", "after_sales", "service_tasks"}
+    (task,) = diff["service_tasks"].values()
+    assert task["operation"] == "added"
+    assert task["fields"]["after_sales_id"] == {"before": None, "after": case.entity_id}
+    assert task["fields"]["fulfillment_state"] == {"before": None, "after": "NONE"}
+    assert task["fields"]["settlement_state"] == {"before": None, "after": "PENDING"}
     assert diff["orders"] == {
         "awaiting-dispatch": {
             "operation": "updated",

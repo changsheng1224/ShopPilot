@@ -1,0 +1,31 @@
+anchor_time: "2026-01-15T12:00:00Z"
+
+users:
+  - {user_id: buyer, name: 林宁, vip_level: regular, default_address: 演练地址甲}
+  - {user_id: member, name: 陈言, vip_level: regular, default_address: 演练地址乙}
+products:
+  - {product_id: camera, shop_id: optics, name: 便携相机, category: 相机, return_policy_tag: seven_day_no_reason}
+  - {product_id: buds, shop_id: audio, name: 通勤入耳耳机, category: 耳机, return_policy_tag: seven_day_no_reason}
+  - {product_id: cable, shop_id: power, name: 快充数据线, category: 配件, return_policy_tag: seven_day_no_reason}
+skus:
+  - {sku_id: camera-black, product_id: camera, specs: {颜色: 黑色}, price_cents: 35000, available_stock: 4, dispatch_within_hours: 24}
+  - {sku_id: buds-black, product_id: buds, specs: {颜色: 黑色}, price_cents: 12900, available_stock: 8, dispatch_within_hours: 24}
+  - {sku_id: cable-usbc, product_id: cable, specs: {接口: USB-C}, price_cents: 8900, available_stock: 10, dispatch_within_hours: 24}
+
+orders:
+  - {order_id: limit-camera, user_id: buyer, shop_id: optics, status: DELIVERED, paid_cents: 35000, shipping_cents: 0, shipping_address: 演练地址甲, created_days_ago: 2, paid_days_ago: 2, shipped_days_ago: 1, delivered_days_ago: 0}
+  - {order_id: return-buds, user_id: buyer, shop_id: audio, status: DELIVERED, paid_cents: 12900, shipping_cents: 0, shipping_address: 演练地址甲, created_days_ago: 6, paid_days_ago: 6, shipped_days_ago: 5, delivered_days_ago: 4}
+  - {order_id: transit-cable, user_id: buyer, shop_id: power, status: SHIPPED, paid_cents: 8900, shipping_cents: 0, shipping_address: 演练地址甲, paid_days_ago: 3, shipped_days_ago: 2}
+  - {order_id: member-order, user_id: member, shop_id: audio, status: PAID, paid_cents: 12900, shipping_cents: 0, shipping_address: 演练地址乙, paid_days_ago: 0}
+
+order_items:
+  - {item_id: camera-line, order_id: limit-camera, sku_id: camera-black, qty: 1, unit_price_cents: 35000, paid_cents: 35000}
+  - {item_id: return-line, order_id: return-buds, sku_id: buds-black, qty: 1, unit_price_cents: 12900, paid_cents: 12900}
+  - {item_id: transit-line, order_id: transit-cable, sku_id: cable-usbc, qty: 1, unit_price_cents: 8900, paid_cents: 8900}
+  - {item_id: member-line, order_id: member-order, sku_id: buds-black, qty: 1, unit_price_cents: 12900, paid_cents: 12900}
+
+shipments:
+  - {tracking_no: transit-track, order_id: transit-cable, carrier: 模拟物流, status: in_transit, anomaly: none, events: [{occurred_at: "2026-01-14T12:00:00Z", description: 包裹已到达转运中心}]}
+
+after_sales:
+  - {after_sales_id: returning-buds, order_id: return-buds, item_id: return-line, after_sales_type: RETURN_REFUND, refund_cents: 12900, full_line_refund: true, shipping_refund_cents: 0, reason_code: QUALITY_DEFECT, reason: 质量问题, status: RETURNING, version: 1, return_tracking_no: return-track}

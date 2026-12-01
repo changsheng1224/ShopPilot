@@ -1,6 +1,7 @@
 """Adapt one buyer turn of the existing after-sales FSM to a supervisor task slot."""
 
 import json
+from typing import cast
 
 from pydantic import JsonValue, TypeAdapter
 
@@ -30,8 +31,10 @@ def _restore(tools: SpecialistTools) -> AfterSalesState:
     actor = tools.actor_user_id
     if not actor or slot.domain != "after_sales" or slot.status not in ("active", "awaiting_user"):
         raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "售后任务未开放。")
+    binding = slot.domain_state.get("active_binding")
+    pending = slot.domain_state.get("pending_disambiguation") is True
     if "user_id" not in slot.domain_state:
-        return AfterSalesState(
+        initial = AfterSalesState(
             user_id=actor,
             session_id=tools.session_id,
             specialist_subtask_id=slot.subtask_id,
@@ -39,6 +42,12 @@ def _restore(tools: SpecialistTools) -> AfterSalesState:
             item_hint=slot.item_id,
             fsm_state="INIT",
         )
+        if isinstance(binding, dict):
+            # The slot stores the binding as JSON; the FSM state reads that same object.
+            initial["active_binding"] = cast(dict[str, object], binding)
+        if pending:
+            initial["pending_disambiguation"] = True
+        return initial
     state = _STATE.validate_python(slot.domain_state, strict=True)
     if (state.get("user_id"), state.get("session_id"), state.get("specialist_subtask_id")) != (
         actor,
@@ -46,12 +55,17 @@ def _restore(tools: SpecialistTools) -> AfterSalesState:
         slot.subtask_id,
     ):
         raise ShopPilotDomainError(ErrorCode.NOT_FOUND, "未找到售后事项。")
-    if (slot.order_id, slot.item_id, slot.order_version) != (
+    saved_version = state.get("bound_order_version")
+    if saved_version is not None and (slot.order_id, slot.item_id, slot.order_version) != (
         state.get("bound_order_id") or state.get("order_hint"),
         state.get("bound_item_id") or state.get("item_hint"),
-        state.get("bound_order_version"),
+        saved_version,
     ):
         raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "售后槽位与确认记录不符。")
+    if "active_binding" not in state and isinstance(binding, dict):
+        state["active_binding"] = cast(dict[str, object], binding)
+    if pending:
+        state["pending_disambiguation"] = True
     return state
 
 

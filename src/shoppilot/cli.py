@@ -6,6 +6,7 @@ import sys
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
@@ -19,13 +20,16 @@ from shoppilot.contracts.common import MutationResult
 from shoppilot.contracts.config import load_policy_config
 from shoppilot.contracts.dto import AfterSalesStatus, SkuDetailDTO
 from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
+from shoppilot.contracts.events import BusinessEventRequest
 from shoppilot.contracts.policy import RefundQuote
 from shoppilot.contracts.pricing import CheckoutDraft
 from shoppilot.contracts.task_stack import EntryContext, EntryType
 from shoppilot.db.migrations import upgrade_head
+from shoppilot.db.models import SupportSession, TaskNotification
 from shoppilot.db.seeder import BuiltinSeed, builtin_seed_path, reset_and_load_seed
 from shoppilot.db.session import SessionLocal, create_db_engine
 from shoppilot.db.snapshot import export_db_snapshot
+from shoppilot.events.lifecycle import consume_business_event
 from shoppilot.services.mutations import advance_after_sales_status
 from shoppilot.services.queries_orders import get_order_detail
 from shoppilot.tools import ToolContext, invoke_tool
@@ -281,6 +285,102 @@ def entry_context_from(
         raise ValueError("入口类型与标识不一致。") from None
 
 
+def _add_drill_commands(
+    commands: "argparse._SubParsersAction[argparse.ArgumentParser]",
+) -> None:
+    events = commands.add_parser("events", help="Push one business event into the local database.")
+    event_commands = events.add_subparsers(dest="events_command", required=True)
+    push = event_commands.add_parser("push")
+    push.add_argument("--event-id", required=True)
+    push.add_argument(
+        "--type",
+        required=True,
+        dest="event_type",
+        choices=(
+            "LOGISTICS_EXCEPTION",
+            "RETURN_PARCEL_SIGNED",
+            "MERCHANT_APPROVED",
+            "REFUND_CREDITED",
+        ),
+    )
+    push.add_argument("--order-id")
+    push.add_argument("--after-sales-id")
+    push.add_argument("--tracking-no")
+    push.add_argument("--anomaly", choices=("delayed", "lost", "damaged"))
+    push.add_argument("--refund-cents", type=int)
+    push.add_argument("--detail")
+    push.add_argument("--occurred-at")
+    desk = commands.add_parser("desk", help="Show unread human-desk progress notes.")
+    desk_commands = desk.add_subparsers(dest="desk_command", required=True)
+    desk_commands.add_parser("queue")
+
+
+def _push_business_event(args: argparse.Namespace) -> int:
+    occurred = (
+        datetime.now(UTC)
+        if args.occurred_at is None
+        else datetime.fromisoformat(args.occurred_at)
+    )
+    event = BusinessEventRequest(
+        event_id=args.event_id,
+        event_type=args.event_type,
+        occurred_at=occurred,
+        order_id=args.order_id,
+        after_sales_id=args.after_sales_id,
+        tracking_no=args.tracking_no,
+        anomaly=args.anomaly,
+        refund_cents=args.refund_cents,
+        detail=args.detail,
+    )
+    engine = create_db_engine(Settings().db_url)
+    try:
+        with SessionLocal(bind=engine) as session:
+            result = consume_business_event(session, event, now=occurred)
+        print(result.model_dump_json())
+    except ValidationError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    except ShopPilotDomainError as exc:
+        print(f"{exc.error_code}: {exc.message}", file=sys.stderr)
+        return 1
+    finally:
+        engine.dispose()
+    return 0
+
+
+def _print_desk_queue() -> int:
+    from sqlalchemy import select
+
+    engine = create_db_engine(Settings().db_url)
+    try:
+        with SessionLocal(bind=engine) as session:
+            notes = session.scalars(
+                select(TaskNotification)
+                .where(
+                    TaskNotification.audience == "human_desk",
+                    TaskNotification.read_at.is_(None),
+                )
+                .order_by(TaskNotification.created_at, TaskNotification.notification_id)
+            ).all()
+            payload = [
+                {
+                    "notification_id": note.notification_id,
+                    "session_id": note.session_id,
+                    "ownership_state": _ownership(session.get(SupportSession, note.session_id)),
+                    "message": note.message,
+                }
+                for note in notes
+            ]
+        print(json.dumps(payload, ensure_ascii=False))
+    finally:
+        engine.dispose()
+    return 0
+
+
+def _ownership(row: SupportSession | None) -> str | None:
+    return None if row is None else row.ownership_state
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
@@ -309,7 +409,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Attach a local JPEG, PNG or WebP to the first message (repeatable).",
     )
     chat.add_argument("--debug-fsm", action="store_true")
+    _add_drill_commands(commands)
     args = parser.parse_args(argv)
+    if args.command == "events":
+        return _push_business_event(args)
+    if args.command == "desk":
+        return _print_desk_queue()
     if args.command == "verify-guardrails":
         return _verify_guardrails()
     if args.command == "chat":

@@ -125,6 +125,7 @@ def run_chat(
                     entry_context=entry,
                 )
                 attachments = ()
+                entry = None
                 if debug_fsm:
                     with sessions() as session:
                         before = export_db_snapshot(session, include_idempotency=True)

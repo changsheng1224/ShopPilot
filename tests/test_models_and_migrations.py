@@ -47,6 +47,13 @@ MIGRATED_TABLES = {
     "dispute_tickets",
     "idempotency_records",
     "guardrail_audit_logs",
+    "sessions",
+    "session_messages",
+    "handoff_packages",
+    "human_decision_audits",
+    "service_tasks",
+    "business_events",
+    "task_notifications",
 }
 
 
@@ -65,7 +72,7 @@ def test_upgrade_downgrade_and_reapply(tmp_db_url: str, engine: Engine) -> None:
     with engine.connect() as conn:
         assert set(inspect(conn).get_table_names()) == MIGRATED_TABLES | {"alembic_version"}
         context = MigrationContext.configure(conn)
-        assert context.get_current_revision() == "0005_guardrail_audit_logs"
+        assert context.get_current_revision() == "0006_handoff_and_service_tasks"
         assert compare_metadata(context, Base.metadata) == []
     command.downgrade(migration_config(tmp_db_url), "0001_init")
     with engine.connect() as conn:
@@ -78,7 +85,8 @@ def test_upgrade_downgrade_and_reapply(tmp_db_url: str, engine: Engine) -> None:
     with engine.connect() as conn:
         assert set(inspect(conn).get_table_names()) == MIGRATED_TABLES | {"alembic_version"}
         assert (
-            MigrationContext.configure(conn).get_current_revision() == "0005_guardrail_audit_logs"
+            MigrationContext.configure(conn).get_current_revision()
+            == "0006_handoff_and_service_tasks"
         )
 
 

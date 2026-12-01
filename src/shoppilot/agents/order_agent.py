@@ -109,6 +109,14 @@ def _show(
     return _present(turn, card)
 
 
+def _bound_order(slot: SubtaskSlot) -> str | None:
+    raw = slot.domain_state.get("active_binding")
+    if not isinstance(raw, dict):
+        return None
+    order_id = raw.get("order_id")
+    return order_id if isinstance(order_id, str) else None
+
+
 def _present(turn: SpecialistTurn, card: OrderCard, *, notice: str = "") -> SpecialistResult:
     wire = card.model_dump(mode="json")
     turn.facts["order_card"] = wire
@@ -186,6 +194,8 @@ def _resume(turn: SpecialistTurn, card: OrderCard) -> SpecialistResult:
         proposal = AddressProposal(order_id=values["order_id"], new_address=values["new_address"])
     else:
         return turn.finish("awaiting_user", "办理内容已变更，请重新说明订单号与操作。", state={})
+    if _bound_order(turn.slot) not in (None, proposal.order_id) and changes.get("order_id"):
+        return _present(turn, card, notice="当前事项已绑定该订单，办理其他订单请新发起事项。")
     try:
         order = _verified_order(turn, proposal)
     except FulfillmentRefusal as exc:
