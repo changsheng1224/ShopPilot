@@ -1,8 +1,12 @@
 from pathlib import Path
+from threading import Lock
 
 from alembic.config import Config
 
 from alembic import command
+
+# Alembic installs process-global context proxies, even for separate database files.
+_upgrade_lock = Lock()
 
 
 def migration_config(db_url: str) -> Config:
@@ -18,4 +22,5 @@ def migration_config(db_url: str) -> Config:
 
 
 def upgrade_head(db_url: str) -> None:
-    command.upgrade(migration_config(db_url), "head")
+    with _upgrade_lock:
+        command.upgrade(migration_config(db_url), "head")

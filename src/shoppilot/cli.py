@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 import sys
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -284,11 +285,18 @@ def entry_context_from(
         raise ValueError("入口类型与标识不一致。") from None
 
 
-def _positive_turns(value: str) -> int:
+def _positive_int(value: str) -> int:
     turns = int(value)
     if turns <= 0:
-        raise argparse.ArgumentTypeError("max-turns must be positive")
+        raise argparse.ArgumentTypeError("value must be a positive integer")
     return turns
+
+
+def _budget(value: str) -> float:
+    amount = float(value)
+    if not math.isfinite(amount) or amount < 0:
+        raise argparse.ArgumentTypeError("budget must be finite and nonnegative")
+    return amount
 
 
 def _add_eval_commands(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
@@ -300,16 +308,47 @@ def _add_eval_commands(commands: "argparse._SubParsersAction[argparse.ArgumentPa
     )
     run = actions.add_parser("run", help="Evaluate a single scenario or the entire catalog.")
     target = run.add_mutually_exclusive_group(required=True)
-    target.add_argument("--scenario", metavar="ID")
+    target.add_argument("--scenario", metavar="ID_OR_PATH", help="Bundled ID or scenario file.")
     target.add_argument("--all", action="store_true")
     run.add_argument(
         "--offline", action="store_true", help="Use bundled buyer, agent and vision fixtures."
     )
     run.add_argument("--skip-qa", action="store_true")
-    run.add_argument("--max-turns", type=_positive_turns)
+    run.add_argument("--max-turns", type=_positive_int)
     run.add_argument(
         "--out", type=Path, help="Save the report and adjacent per-scenario .traces directory."
     )
+
+    generate = actions.add_parser(
+        "generate-scenarios", help="Generate and validate a benchmark dataset."
+    )
+    generate.add_argument("--out", type=Path, default=Path("datasets/tau_scenarios/benchmark"))
+    generate.add_argument("--count", type=_positive_int, default=108)
+    generate.add_argument("--seed", type=int, default=42)
+    check = actions.add_parser(
+        "validate-scenarios", help="Check the benchmark manifest and scenario outcomes."
+    )
+    check.add_argument("--dataset", type=Path)
+    benchmark = actions.add_parser("benchmark", help="Run repeated trials for one or both systems.")
+    benchmark.add_argument(
+        "--system", choices=("shoppilot", "single_agent_react", "both"), required=True
+    )
+    benchmark.add_argument("--dataset", type=Path)
+    benchmark.add_argument("--trials", type=_positive_int)
+    benchmark.add_argument("--skip-qa", action="store_true")
+    resume = actions.add_parser("resume", help="Resume a persisted benchmark run.")
+    resume.add_argument("run_id")
+    compare = actions.add_parser("compare", help="Compare two complete, matched benchmark runs.")
+    compare.add_argument("baseline_run_id")
+    compare.add_argument("shoppilot_run_id")
+    compare.add_argument("--format", choices=("md", "json"), default="md")
+    for action in (benchmark, resume):
+        action.add_argument("--offline", action="store_true")
+        action.add_argument("--concurrency", type=_positive_int)
+        action.add_argument("--budget-usd", type=_budget, help="USD budget per system run.")
+    for action in (benchmark, resume, compare):
+        action.add_argument("--db", type=Path, help="Benchmark control database.")
+        action.add_argument("--out", type=Path, help="Also save the output to this file.")
 
 
 def _add_drill_commands(

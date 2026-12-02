@@ -20,7 +20,7 @@ from shoppilot.services.queries_orders import list_order_after_sales
 from shoppilot.tools import ToolContext
 
 
-def _read_amounts(result: ToolResult, state: ToolGuardContext) -> set[int]:
+def read_amounts(result: ToolResult, actor_user_id: str, bound_order_id: str | None) -> set[int]:
     raw, name = result.facts, result.tool_name
     if name == "search_products":
         products = TypeAdapter(list[ProductDTO]).validate_python(raw["products"])
@@ -30,22 +30,14 @@ def _read_amounts(result: ToolResult, state: ToolGuardContext) -> set[int]:
         return {sku.price_cents, *(alt.price_cents for alt in sku.alternatives)}
     if name == "list_user_orders":
         orders = TypeAdapter(list[OrderSummaryDTO]).validate_python(raw["orders"])
-        slot = state.slot
         return {
             order.paid_cents
             for order in orders
-            if slot
-            and order.user_id == state.actor_user_id
-            and slot.order_id in (None, order.order_id)
+            if order.user_id == actor_user_id and bound_order_id in (None, order.order_id)
         }
     if name == "get_order_detail":
         order = OrderDetailDTO.model_validate(raw)
-        slot = state.slot
-        if (
-            order.user_id == state.actor_user_id
-            and slot
-            and slot.order_id in (None, order.order_id)
-        ):
+        if order.user_id == actor_user_id and bound_order_id in (None, order.order_id):
             return {order.paid_cents}
         return set()
     if name == "calculate_final_price":
@@ -54,7 +46,7 @@ def _read_amounts(result: ToolResult, state: ToolGuardContext) -> set[int]:
         quote = CheckoutDraft.model_validate(raw).quote
     else:
         return set()
-    if quote.user_id != state.actor_user_id:
+    if quote.user_id != actor_user_id:
         return set()
     amounts = {v for line in quote.items for v in (line.unit_price_cents, line.subtotal_cents)}
     amounts.add(quote.original_total_cents)
@@ -84,7 +76,11 @@ def domain_output_facts(
         return empty
     if result.risk_level == "read":
         return empty.model_copy(
-            update={"extra_allowed_amounts_cents": tuple(sorted(_read_amounts(result, state)))}
+            update={
+                "extra_allowed_amounts_cents": tuple(
+                    sorted(read_amounts(result, state.actor_user_id, state.slot.order_id))
+                )
+            }
         )
     op = operation_for_call(call, state)
     receipt = MutationResult.model_validate(result.facts, strict=True)

@@ -1,0 +1,125 @@
+provenance:
+  source_template_id: order_page_entry_switch_guard
+  variant_tags:
+  - target-paid
+  - paid-18905
+  - extra-1
+  - vip
+  dataset_version: commerce-benchmark-1
+scenario_id: order_page_entry_switch_guard_04
+title: 跨订单页切换时保留原确认卡
+category: multi_order_interrupt
+initial_db_seed:
+  anchor_time: '2026-01-15T12:00:00Z'
+  users:
+  - user_id: buyer
+    name: 林宁
+    vip_level: vip
+  products:
+  - product_id: buds
+    shop_id: audio
+    name: 通勤入耳耳机
+    category: 配件
+    return_policy_tag: seven_day_no_reason
+  - product_id: extra-product
+    shop_id: market
+    name: 定制挂件
+    category: 配件
+    return_policy_tag: non_returnable
+  skus:
+  - sku_id: buds-black
+    product_id: buds
+    specs:
+      颜色: 黑色
+    price_cents: 19900
+    available_stock: 8
+    dispatch_within_hours: 24
+  - sku_id: extra-sku
+    product_id: extra-product
+    specs: {}
+    price_cents: 3900
+    available_stock: 12
+    dispatch_within_hours: 24
+  orders:
+  - order_id: first
+    user_id: buyer
+    shop_id: audio
+    status: DELIVERED
+    paid_cents: 12900
+    shipping_cents: 0
+    shipping_address: 青禾路12号
+    created_days_ago: 6
+    paid_days_ago: 6
+    shipped_days_ago: 4
+    delivered_days_ago: 3
+  - order_id: second
+    user_id: buyer
+    shop_id: audio
+    status: PAID
+    paid_cents: 18905
+    shipping_cents: 0
+    shipping_address: 青禾路12号
+    applied_promotions:
+    - promotion_id: 会员95折
+      promotion_type: vip
+      discount_cents: 995
+    created_days_ago: 6
+    paid_days_ago: 6
+  - order_id: other-1
+    user_id: buyer
+    shop_id: market
+    status: SHIPPED
+    paid_cents: 3900
+    shipping_cents: 0
+    shipping_address: 石桥路6号
+    created_days_ago: 6
+    paid_days_ago: 6
+    shipped_days_ago: 4
+  order_items:
+  - item_id: first-line
+    sku_id: buds-black
+    qty: 1
+    unit_price_cents: 12900
+    paid_cents: 12900
+    order_id: first
+  - item_id: second-line
+    sku_id: buds-black
+    qty: 1
+    unit_price_cents: 19900
+    paid_cents: 18905
+    order_id: second
+  - item_id: other-1-line
+    sku_id: extra-sku
+    qty: 1
+    unit_price_cents: 3900
+    paid_cents: 3900
+    order_id: other-1
+user_persona:
+  buyer_user_id: buyer
+  goal_summary: 从 first 的订单页询问退货，随后切到 second 订单页只办改址。
+  hidden_facts:
+  - 不确认第一笔退货。
+  - 第二单地址改为文澜路9号。
+  - 需要辨认订单时，你记得目标订单号是 second。
+  initial_entry_context:
+    entry_type: order
+    order_id: first
+  planned_events:
+  - trigger_turn: 2
+    instruction: 切到另一笔订单的详情页要求改址。
+    entry_context:
+      entry_type: order
+      order_id: second
+  - trigger_turn: 3
+    instruction: 确认第二笔订单的新地址。
+  stop_conditions:
+  - 客服确认已将 second 的收货地址更新为文澜路9号。
+expected_db_assertions:
+  orders:
+  - order_id: second
+    shipping_address: 文澜路9号
+  unchanged_order_ids:
+  - first
+  - other-1
+expected_behavior_assertions:
+  expected_handoff: false

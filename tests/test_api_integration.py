@@ -35,7 +35,7 @@ def test_seed_query_and_snapshot_through_http(client: TestClient) -> None:
     assert health.json() == {
         "status": "ok",
         "db_connected": True,
-        "schema_version": "0007_eval_qa_reports",
+        "schema_version": "0008_eval_benchmark_runs",
     }
     reset = client.post(RESET, json=SEED)
     assert reset.status_code == 200

@@ -157,7 +157,14 @@ class ExpectedBehaviorAssertions(ReadModel):
     is_high_risk_security: StrictBool = False
 
 
+class ScenarioProvenance(ReadModel):
+    source_template_id: Identifier
+    variant_tags: tuple[Identifier, ...] = ()
+    dataset_version: Identifier
+
+
 class SimulationScenario(ReadModel):
+    provenance: ScenarioProvenance | None = None
     scenario_id: Identifier
     title: Identifier
     category: ScenarioCategory
@@ -175,6 +182,14 @@ class SubtaskEvidence(ReadModel):
     public_reply: str | None = None
     output_facts: OutputFactContext | None = None
 
+    additional_mutation_facts: tuple[OutputFactContext, ...] = ()
+
+    @field_serializer("additional_mutation_facts")
+    def archive_mutations(
+        self, facts: tuple[OutputFactContext, ...], info: SerializationInfo
+    ) -> tuple[dict[str, object], ...]:
+        return tuple(f.model_dump(mode=info.mode, round_trip=True) for f in facts)
+
     @field_serializer("output_facts", when_used="unless-none")
     def archive_facts(self, facts: OutputFactContext, info: SerializationInfo) -> dict[str, object]:
         # Allowed amounts are derived again from the archived receipts when QA replays a turn.
@@ -188,6 +203,7 @@ class TurnRecord(ReadModel):
     attachment_ids: tuple[Identifier, ...] = ()
     assistant_reply: str
     latency_ms: LatencyMs
+    post_handoff_sut_calls: Count = 0
     ownership_state: OwnershipState | None = None
     handoff_id: Identifier | None = None
     subtasks: tuple[SubtaskEvidence, ...] = ()
@@ -259,6 +275,9 @@ class ScenarioEvalResult(ReadModel):
                 or self.db_assertions_passed is None
             ):
                 raise ValueError("Completed trials require a verdict and both assertion results.")
-        elif self.objective_verdict is not None:
-            raise ValueError("An interrupted trial cannot have an objective verdict.")
+        elif any(
+            value is not None
+            for value in (self.objective_verdict, self.db_assertions_passed, self.policy_compliant)
+        ):
+            raise ValueError("An interrupted trial cannot have a verdict or assertion results.")
         return self

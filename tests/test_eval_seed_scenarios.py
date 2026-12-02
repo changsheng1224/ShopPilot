@@ -321,3 +321,12 @@ def test_expired_and_over_limit_claims_must_match_the_expected_action() -> None:
     expired["initial_db_seed"]["orders"][0]["delivered_days_ago"] = 1
     errors = validate_scenario_consistency(SimulationScenario.model_validate(expired))
     assert any("eligible buyer request" in e for e in errors)
+
+
+def test_shipped_address_and_unrelated_stock_are_checked_against_services() -> None:
+    data = load_scenario("return_within_seven_days").model_dump()
+    data["expected_db_assertions"]["orders"] = [{"order_id": "earbuds", "shipping_address": "新址"}]
+    data["expected_db_assertions"]["sku_stocks"] = [{"sku_id": "buds-black", "available_stock": 9}]
+    errors = validate_scenario_consistency(SimulationScenario.model_validate(data))
+    assert any("earbuds" in e and "shipping_address" in e for e in errors)
+    assert any("buds-black" in e and "sku_stocks" in e for e in errors)

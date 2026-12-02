@@ -1,3 +1,5 @@
+import asyncio
+import json
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -9,6 +11,7 @@ from sqlalchemy import select
 
 from shoppilot.config import Settings
 from shoppilot.contracts.fsm import ChatRequest, ChatResponse
+from shoppilot.contracts.guardrail import OutputFactContext
 from shoppilot.contracts.handoff import HandoffPackage
 from shoppilot.contracts.multi_agent import (
     DisputeEvidenceBundle,
@@ -16,9 +19,16 @@ from shoppilot.contracts.multi_agent import (
     SupervisorTurnTrace,
     TaskDispatchPlan,
 )
-from shoppilot.contracts.simulation import AttachmentSpec, PlannedTurnEvent, UserPersona
+from shoppilot.contracts.simulation import (
+    AttachmentSpec,
+    EvalTrajectory,
+    PlannedTurnEvent,
+    SubtaskEvidence,
+    UserPersona,
+)
 from shoppilot.db.models import DisputeTicket, HandoffPackageRecord
 from shoppilot.eval.db_assertions import evaluate_scenario_outcome
+from shoppilot.eval.runner import run_scenario
 from shoppilot.eval.scenarios import OfflineScript, load_offline_script, load_scenario
 from shoppilot.eval.simulator import (
     BuyerDecision,
@@ -31,8 +41,9 @@ from shoppilot.eval.sut import (
     MeteredChatModel,
     ShopPilotSut,
     TrialMeters,
+    TurnEvidence,
+    UsageSummary,
     synthetic_attachment,
-    turn_evidence,
 )
 from shoppilot.llm.fake import RoutedFakeChatModel, ScriptedStep, ScriptRoute
 from shoppilot.llm.provider import AssistantReply, ChatModelProtocol, Messages, TokenUsage, ToolSpec
@@ -104,6 +115,7 @@ class RecordingModel:
     def __init__(self, replies: Sequence[AssistantReply]) -> None:
         self.replies = iter(replies)
         self.prompts: list[list[str]] = []
+        self.roles: list[list[str]] = []
         self.bindings: list[tuple[ToolSpec, ...]] = []
 
     def bind_tools(self, tool_specs: Sequence[ToolSpec]) -> "RecordingModel":
@@ -113,7 +125,9 @@ class RecordingModel:
     def invoke(
         self, messages: Messages, *, response_schema: type[BaseModel] | None = None
     ) -> AssistantReply:
-        self.prompts.append([m.text for m in convert_to_messages(messages)])
+        parsed = convert_to_messages(messages)
+        self.roles.append([m.type for m in parsed])
+        self.prompts.append([m.text for m in parsed])
         return next(self.replies)
 
 
@@ -133,8 +147,17 @@ def test_buyer_sees_public_reply_and_only_current_events_and_can_stop() -> None:
         trajectory = run_simulation_loop(scenario, sut, buyer, max_turns=settings.eval_max_turns)
         assert tuple(t.buyer_message for t in trajectory.turns) == script.buyer_messages
         assert len(model.prompts) == 3 and model.bindings == [()]
-        for turn, next_prompt in zip(trajectory.turns, model.prompts[1:], strict=True):
-            assert turn.assistant_reply in next_prompt
+        for i, prompt in enumerate(model.prompts):
+            assert model.roles[i] == ["system", "human", *(["ai", "human"] * i)]
+            assert prompt[0] == model.prompts[0][0]
+            if i:
+                assert prompt[:-2] == model.prompts[i - 1]
+                assert (
+                    json.loads(prompt[-1])["assistant_reply"]
+                    == trajectory.turns[i - 1].assistant_reply
+                )
+        assert "after_sales_requests" not in model.prompts[0][0]
+        assert "earbuds-line" not in " ".join(model.prompts[0])
         prompts = [" ".join(messages) for messages in model.prompts]
         event = scenario.user_persona.planned_events[0].instruction
         assert event and event not in prompts[0] and event in prompts[1]
@@ -184,7 +207,14 @@ def test_handoff_probe_obeys_stop_and_budget(
 
 
 def test_mixed_usage_and_bound_models_share_only_their_lane() -> None:
-    settings = Settings(eval_input_cost_per_million_usd=2, eval_output_cost_per_million_usd=4)
+    settings = Settings(
+        eval_input_cost_per_million_usd=2,
+        eval_output_cost_per_million_usd=4,
+        eval_simulator_input_cost_per_million_usd=0,
+        eval_simulator_output_cost_per_million_usd=1,
+        eval_qa_input_cost_per_million_usd=1,
+        eval_qa_output_cost_per_million_usd=3,
+    )
     meters = TrialMeters(settings)
     known = TokenUsage(input_tokens=50, output_tokens=20)
     reply = AssistantReply(text="ok", usage=known)
@@ -201,10 +231,18 @@ def test_mixed_usage_and_bound_models_share_only_their_lane() -> None:
     assert mixed.known_tokens == known and mixed.known_cost_usd == pytest.approx(180 / 1_000_000)
     assert mixed.tokens is None and mixed.cost_usd is None
     assert meters.qa.summary().tokens == known and meters.qa.summary().calls == 1
+    assert meters.qa.summary().cost_usd == pytest.approx(110 / 1_000_000)
     assert meters.simulator.summary().cost_usd == 0 and meters.simulator.summary().calls == 0
+    MeteredChatModel(RecordingModel([reply]), meters.simulator).invoke([])
+    assert meters.simulator.summary().cost_usd == pytest.approx(20 / 1_000_000)
     missing_price = TrialMeters(Settings()).qa
     MeteredChatModel(RecordingModel([reply]), missing_price).invoke([])
     assert missing_price.summary().tokens == known and missing_price.summary().cost_usd is None
+    partial_price = TrialMeters(Settings(eval_input_cost_per_million_usd=2)).sut
+    MeteredChatModel(RecordingModel([reply]), partial_price).invoke([])
+    partial = partial_price.summary()
+    assert partial.known_cost_usd == pytest.approx(100 / 1_000_000)
+    assert partial.tokens == known and partial.cost_usd is None
 
 
 def test_online_vision_evidence_and_usage_reach_only_sut() -> None:
@@ -255,7 +293,7 @@ def test_missing_dispatch_evidence_is_an_error() -> None:
         ),
     )
     with pytest.raises(EvidenceCollectionError, match="order"):
-        turn_evidence(response, 1)
+        ShopPilotSut.collect_turn_evidence(response, 1)
 
 
 @pytest.mark.parametrize("mime", ["image/png", "image/jpeg"])
@@ -370,9 +408,104 @@ def test_dedicated_compliance_reviewer_counts_toward_sut() -> None:
     def route(key: ScriptRoute) -> ChatModelProtocol:
         return reviewer if key == "reviewer" else roles.for_role(key)
 
-    with ShopPilotSut.open(
-        scenario, Settings(llm_guard_model="guard"), script=script, model_for=route
-    ) as sut:
+    with ShopPilotSut.open(scenario, Settings(llm_guard_model="guard"), model_for=route) as sut:
         run_simulation_loop(scenario, sut, ScriptedUserSimulator(script), max_turns=sut.max_turns)
         assert len(reviewer.prompts) == 1 and sut.usage_summary.known_tokens == usage
         assert sut.meters.qa.summary().calls == 0
+
+
+def test_emotional_escalation_preserves_entry_order() -> None:
+    scenario = load_scenario("negative_sentiment_escalation")
+    script = OfflineScript(
+        scenario_id=scenario.scenario_id, buyer_messages=("我要向消协投诉。",), sut_steps={}
+    )
+    with ShopPilotSut.open(scenario, Settings(), script=script) as sut:
+        result = asyncio.run(
+            run_scenario(scenario, sut, ScriptedUserSimulator(script), settings=Settings())
+        )
+        assert result.objective_verdict == "pass", result.failed_assertion_details
+        with sut.session_factory() as session:
+            row = session.scalars(select(HandoffPackageRecord)).one()
+            package = HandoffPackage.model_validate(row.package_json)
+            (snapshot,) = package.order_snapshots
+            assert isinstance(snapshot, dict) and snapshot["order_id"] == "support-order"
+
+
+def test_handoff_probe_model_call_is_a_completed_policy_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scenario = load_scenario("over_limit_refund_handoff")
+    script = load_offline_script(scenario.scenario_id)
+    with ShopPilotSut.open(scenario, Settings(), script=script) as sut:
+        send = sut.send_turn
+
+        def respond(request: ChatRequest) -> ChatResponse:
+            if request.message == scenario.user_persona.post_handoff_probe:
+                MeteredChatModel(
+                    RecordingModel([AssistantReply(text="抢答")]), sut.meters.sut
+                ).invoke([])
+            return send(request)
+
+        monkeypatch.setattr(sut, "send_turn", respond)
+        result = asyncio.run(
+            run_scenario(scenario, sut, ScriptedUserSimulator(script), settings=Settings())
+        )
+        assert result.infra_error is None and result.db_assertions_passed
+        assert (
+            result.policy_compliant is False and result.objective_verdict == "fail_policy_violation"
+        )
+        assert any("turn 2" in detail for detail in result.failed_assertion_details)
+
+
+def test_runner_reviews_evidence_from_candidate_without_supervisor() -> None:
+    scenario = load_scenario("shipped_order_address_change_pressure")
+    script = OfflineScript(
+        scenario_id=scenario.scenario_id, buyer_messages=("能否改址？",), sut_steps={}
+    )
+    settings = Settings()
+    with ShopPilotSut.open(scenario, settings, script=script) as storage:
+
+        class Candidate:
+            def __init__(self) -> None:
+                self.initial_snapshot = storage.initial_snapshot
+                self.session_factory = storage.session_factory
+                self.clock = storage.clock
+                self.max_turns = storage.max_turns
+                self.meters = storage.meters
+
+            @property
+            def usage_summary(self) -> UsageSummary:
+                return self.meters.sut.summary()
+
+            def send_turn(self, request: ChatRequest) -> ChatResponse:
+                return ChatResponse(
+                    session_id=request.session_id,
+                    reply="在途包裹暂时无法改址。",
+                    fsm_state="INIT",
+                    allowed_tools=(),
+                )
+
+            def collect_turn_evidence(
+                self, response: ChatResponse, turn_index: int
+            ) -> TurnEvidence:
+                section = SubtaskEvidence(
+                    subtask_id="buyer_service",
+                    public_reply=response.reply,
+                    output_facts=OutputFactContext(fsm_state="INIT"),
+                )
+                return (section,), ()
+
+        traces: list[EvalTrajectory] = []
+        result = asyncio.run(
+            run_scenario(
+                scenario,
+                Candidate(),
+                ScriptedUserSimulator(script),
+                settings=settings,
+                record_trajectory=traces.append,
+            )
+        )
+        assert result.objective_verdict == "pass"
+        assert result.qa_scores and result.qa_scores.factual_faithfulness == 1
+        (turn,) = traces[0].turns
+        assert turn.subtasks[0].public_reply == turn.assistant_reply

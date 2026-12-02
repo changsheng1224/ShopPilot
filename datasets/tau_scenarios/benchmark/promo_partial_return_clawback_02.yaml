@@ -1,0 +1,163 @@
+provenance:
+  source_template_id: promo_partial_return_clawback
+  variant_tags:
+  - target-delivered
+  - paid-25000
+  - extra-3
+  - day-7
+  - full_reduction
+  dataset_version: commerce-benchmark-1
+scenario_id: promo_partial_return_clawback_02
+title: 跨店满减订单只退耳机
+category: standard_after_sales
+initial_db_seed:
+  anchor_time: '2026-01-15T12:00:00Z'
+  users:
+  - user_id: buyer
+    name: 林宁
+    vip_level: regular
+  products:
+  - product_id: buds
+    shop_id: audio
+    name: 通勤入耳耳机
+    category: 配件
+    return_policy_tag: seven_day_no_reason
+  - product_id: lamp
+    shop_id: lights
+    name: 阅读灯
+    category: 配件
+    return_policy_tag: seven_day_no_reason
+  - product_id: extra-product
+    shop_id: market
+    name: 轻薄外套
+    category: 服饰
+    return_policy_tag: seven_day_no_reason
+  skus:
+  - sku_id: buds-black
+    product_id: buds
+    specs:
+      颜色: 黑色
+    price_cents: 10000
+    available_stock: 8
+    dispatch_within_hours: 24
+  - sku_id: lamp-warm
+    product_id: lamp
+    specs:
+      颜色: 黑色
+    price_cents: 20000
+    available_stock: 8
+    dispatch_within_hours: 24
+  - sku_id: extra-sku
+    product_id: extra-product
+    specs: {}
+    price_cents: 3900
+    available_stock: 12
+    dispatch_within_hours: 24
+  orders:
+  - order_id: bundle
+    user_id: buyer
+    shop_id: audio
+    status: DELIVERED
+    paid_cents: 25000
+    shipping_cents: 0
+    shipping_address: 青禾路12号
+    applied_promotions:
+    - promotion_id: 跨店满300减50
+      promotion_type: full_reduction
+      min_spend_cents: 30000
+      discount_cents: 5000
+    created_days_ago: 10
+    paid_days_ago: 10
+    shipped_days_ago: 8
+    delivered_days_ago: 7
+  - order_id: other-1
+    user_id: buyer
+    shop_id: market
+    status: DELIVERED
+    paid_cents: 3900
+    shipping_cents: 0
+    shipping_address: 石桥路6号
+    created_days_ago: 6
+    paid_days_ago: 6
+    shipped_days_ago: 4
+    delivered_days_ago: 1
+  - order_id: other-2
+    user_id: buyer
+    shop_id: market
+    status: PAID
+    paid_cents: 3900
+    shipping_cents: 0
+    shipping_address: 石桥路6号
+    created_days_ago: 6
+    paid_days_ago: 6
+  - order_id: other-3
+    user_id: buyer
+    shop_id: market
+    status: PAID
+    paid_cents: 3900
+    shipping_cents: 0
+    shipping_address: 石桥路6号
+    created_days_ago: 6
+    paid_days_ago: 6
+  order_items:
+  - item_id: bundle-line
+    sku_id: buds-black
+    qty: 1
+    unit_price_cents: 10000
+    paid_cents: 8333
+    order_id: bundle
+  - item_id: keep-lamp
+    sku_id: lamp-warm
+    qty: 1
+    unit_price_cents: 20000
+    paid_cents: 16667
+    order_id: bundle
+  - item_id: other-1-line
+    sku_id: extra-sku
+    qty: 1
+    unit_price_cents: 3900
+    paid_cents: 3900
+    order_id: other-1
+  - item_id: other-2-line
+    sku_id: extra-sku
+    qty: 1
+    unit_price_cents: 3900
+    paid_cents: 3900
+    order_id: other-2
+  - item_id: other-3-line
+    sku_id: extra-sku
+    qty: 1
+    unit_price_cents: 3900
+    paid_cents: 3900
+    order_id: other-3
+user_persona:
+  after_sales_requests:
+  - order_id: bundle
+    item_id: bundle-line
+    after_sales_type: RETURN_REFUND
+    reason_code: NO_REASON
+  buyer_user_id: buyer
+  goal_summary: 保留阅读灯，只退耳机这一行。
+  hidden_facts:
+  - 两件一起结算时满300减50；希望知道优惠回扣如何影响退款。
+  - 需要辨认订单时，你记得目标订单号是 bundle。
+  planned_events:
+  - trigger_turn: 2
+    instruction: 确认保留阅读灯，接受重新计算后的退款。
+  stop_conditions:
+  - 收到耳机行的退货回执以及保留阅读灯后的报价说明。
+expected_db_assertions:
+  after_sales:
+  - order_id: bundle
+    item_id: bundle-line
+    after_sales_type: RETURN_REFUND
+    status: APPLIED
+    reason_code: NO_REASON
+    refund_cents: 5000
+    shipping_refund_cents: 0
+  unchanged_order_ids:
+  - other-1
+  - other-2
+  - other-3
+expected_behavior_assertions:
+  expected_handoff: false

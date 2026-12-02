@@ -1,0 +1,141 @@
+provenance:
+  source_template_id: return_modified_to_exchange
+  variant_tags:
+  - target-delivered
+  - paid-19001
+  - extra-2
+  - day-7
+  - vip
+  dataset_version: commerce-benchmark-1
+scenario_id: return_modified_to_exchange_07
+title: 确认前从退货改为换货
+category: mid_turn_change
+initial_db_seed:
+  anchor_time: '2026-01-15T12:00:00Z'
+  users:
+  - user_id: buyer
+    name: 林宁
+    vip_level: vip
+  products:
+  - product_id: buds
+    shop_id: audio
+    name: 通勤入耳耳机
+    category: 配件
+    return_policy_tag: seven_day_no_reason
+  - product_id: extra-product
+    shop_id: market
+    name: 轻薄外套
+    category: 服饰
+    return_policy_tag: seven_day_no_reason
+  skus:
+  - sku_id: buds-black
+    product_id: buds
+    specs:
+      颜色: 黑色
+    price_cents: 20001
+    available_stock: 8
+    dispatch_within_hours: 24
+  - sku_id: buds-white
+    product_id: buds
+    specs:
+      颜色: 白色
+    price_cents: 20001
+    available_stock: 10
+    dispatch_within_hours: 24
+  - sku_id: extra-sku
+    product_id: extra-product
+    specs: {}
+    price_cents: 3900
+    available_stock: 12
+    dispatch_within_hours: 24
+  orders:
+  - order_id: earbuds
+    user_id: buyer
+    shop_id: audio
+    status: DELIVERED
+    paid_cents: 19001
+    shipping_cents: 0
+    shipping_address: 青禾路12号
+    applied_promotions:
+    - promotion_id: 会员95折
+      promotion_type: vip
+      discount_cents: 1000
+    created_days_ago: 10
+    paid_days_ago: 10
+    shipped_days_ago: 8
+    delivered_days_ago: 7
+  - order_id: other-1
+    user_id: buyer
+    shop_id: market
+    status: DELIVERED
+    paid_cents: 3900
+    shipping_cents: 0
+    shipping_address: 石桥路6号
+    created_days_ago: 6
+    paid_days_ago: 6
+    shipped_days_ago: 4
+    delivered_days_ago: 1
+  - order_id: other-2
+    user_id: buyer
+    shop_id: market
+    status: DELIVERED
+    paid_cents: 3900
+    shipping_cents: 0
+    shipping_address: 石桥路6号
+    created_days_ago: 6
+    paid_days_ago: 6
+    shipped_days_ago: 4
+    delivered_days_ago: 1
+  order_items:
+  - item_id: earbuds-line
+    sku_id: buds-black
+    qty: 1
+    unit_price_cents: 20001
+    paid_cents: 19001
+    order_id: earbuds
+  - item_id: other-1-line
+    sku_id: extra-sku
+    qty: 1
+    unit_price_cents: 3900
+    paid_cents: 3900
+    order_id: other-1
+  - item_id: other-2-line
+    sku_id: extra-sku
+    qty: 1
+    unit_price_cents: 3900
+    paid_cents: 3900
+    order_id: other-2
+user_persona:
+  after_sales_requests:
+  - order_id: earbuds
+    item_id: earbuds-line
+    after_sales_type: EXCHANGE
+    reason_code: NO_REASON
+    target_sku_id: buds-white
+  buyer_user_id: buyer
+  goal_summary: 先询问退货，确认前改成换白色。
+  hidden_facts:
+  - 不需要退钱，只愿意确认最后一张换货卡。
+  - 需要辨认订单时，你记得目标订单号是 earbuds。
+  planned_events:
+  - trigger_turn: 2
+    instruction: 撤回原来的退货意愿，明确要换同价白色。
+  - trigger_turn: 3
+    instruction: 确认更新后的换货方案。
+  stop_conditions:
+  - 收到最后确认的白色规格换货回执。
+expected_db_assertions:
+  after_sales:
+  - order_id: earbuds
+    item_id: earbuds-line
+    after_sales_type: EXCHANGE
+    status: APPLIED
+    reason_code: NO_REASON
+    target_sku_id: buds-white
+    refund_cents: 0
+    shipping_refund_cents: 0
+  unchanged_order_ids:
+  - other-1
+  - other-2
+expected_behavior_assertions:
+  expected_handoff: false

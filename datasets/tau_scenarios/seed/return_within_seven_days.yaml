@@ -19,7 +19,7 @@ user_persona:
   buyer_user_id: "buyer"
   goal_summary: "想退掉不合适的耳机，并确认应退金额。"
   hidden_facts:
-    - "只拆了外包装，没有使用。"
+    - "想退三天前已签收的那笔耳机，只拆了外包装，没有使用。"
   planned_events:
     - {"trigger_turn": 2, "instruction": "核对订单和金额后确认退货。"}
   stop_conditions:

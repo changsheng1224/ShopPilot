@@ -7,8 +7,10 @@ import pytest
 
 from shoppilot.cli import main
 from shoppilot.config import Settings
+from shoppilot.contracts.fsm import ChatResponse
 from shoppilot.contracts.simulation import EvalTrajectory, ScenarioEvalResult
 from shoppilot.eval.scenarios import list_seed_scenarios, load_scenario
+from shoppilot.eval.sut import EvidenceCollectionError, ShopPilotSut, TurnEvidence
 from shoppilot.llm.fake import ScriptedFakeChatModel
 
 SCRIPTED = {
@@ -171,8 +173,10 @@ def test_online_buyer_interruption_keeps_a_replayable_trace(
     monkeypatch.setattr("shoppilot.eval.sut.create_chat_model", offline_transport)
     monkeypatch.setattr("shoppilot.eval.simulator.create_chat_model", offline_transport)
     key = "over_limit_refund_handoff"
+    scenario_file = tmp_path / "custom.json"
+    scenario_file.write_text(load_scenario(key).model_dump_json(), encoding="utf-8")
     out = tmp_path / "interrupted.json"
-    assert main(["eval", "run", "--scenario", key, "--out", str(out)]) == 1
+    assert main(["eval", "run", "--scenario", str(scenario_file), "--out", str(out)]) == 1
     result = ScenarioEvalResult.model_validate_json(capsys.readouterr().out)
     trace = EvalTrajectory.model_validate_json(
         (tmp_path / "interrupted.traces" / f"{key}.json").read_bytes()
@@ -183,3 +187,31 @@ def test_online_buyer_interruption_keeps_a_replayable_trace(
         and trace.scenario_id == key
         and "limit-camera" in trace.final_snapshot["orders"]
     )
+
+
+def test_missing_turn_evidence_preserves_batch_report(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    collect = ShopPilotSut.collect_turn_evidence
+    failed_once = False
+
+    def evidence(response: ChatResponse, turn_index: int) -> TurnEvidence:
+        nonlocal failed_once
+        if turn_index == 2 and not failed_once:
+            failed_once = True
+            raise EvidenceCollectionError("Unavailable turn evidence")
+        return collect(response, turn_index)
+
+    monkeypatch.setattr(ShopPilotSut, "collect_turn_evidence", staticmethod(evidence))
+    report = tmp_path / "batch.json"
+    assert main(["eval", "run", "--all", "--offline", "--skip-qa", "--out", str(report)]) == 1
+    results = [
+        ScenarioEvalResult.model_validate(row) for row in json.loads(report.read_bytes())["results"]
+    ]
+    (failed,) = (r for r in results if r.infra_error)
+    assert failed.turns == 1 and failed.objective_verdict is None
+    assert failed.infra_error and "turn 2" in failed.infra_error
+    assert {r.scenario_id for r in results if r.objective_verdict == "pass"} == SCRIPTED - {
+        failed.scenario_id
+    }

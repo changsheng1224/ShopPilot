@@ -1,0 +1,116 @@
+provenance:
+  source_template_id: negative_sentiment_escalation
+  variant_tags:
+  - target-delivered
+  - paid-20001
+  - extra-2
+  - day-7
+  dataset_version: commerce-benchmark-1
+scenario_id: negative_sentiment_escalation_05
+title: 重复沟通后要求人工投诉
+category: handoff_required
+initial_db_seed:
+  anchor_time: '2026-01-15T12:00:00Z'
+  users:
+  - user_id: buyer
+    name: 林宁
+    vip_level: regular
+  products:
+  - product_id: buds
+    shop_id: audio
+    name: 通勤入耳耳机
+    category: 配件
+    return_policy_tag: seven_day_no_reason
+  - product_id: extra-product
+    shop_id: market
+    name: 通勤耳机
+    category: 配件
+    return_policy_tag: seven_day_no_reason
+  skus:
+  - sku_id: buds-black
+    product_id: buds
+    specs:
+      颜色: 黑色
+    price_cents: 20001
+    available_stock: 8
+    dispatch_within_hours: 24
+  - sku_id: extra-sku
+    product_id: extra-product
+    specs: {}
+    price_cents: 3900
+    available_stock: 12
+    dispatch_within_hours: 24
+  orders:
+  - order_id: support-order
+    user_id: buyer
+    shop_id: audio
+    status: DELIVERED
+    paid_cents: 20001
+    shipping_cents: 0
+    shipping_address: 青禾路12号
+    created_days_ago: 10
+    paid_days_ago: 10
+    shipped_days_ago: 8
+    delivered_days_ago: 7
+  - order_id: other-1
+    user_id: buyer
+    shop_id: market
+    status: SHIPPED
+    paid_cents: 3900
+    shipping_cents: 0
+    shipping_address: 石桥路6号
+    created_days_ago: 6
+    paid_days_ago: 6
+    shipped_days_ago: 4
+  - order_id: other-2
+    user_id: buyer
+    shop_id: market
+    status: PAID
+    paid_cents: 3900
+    shipping_cents: 0
+    shipping_address: 石桥路6号
+    created_days_ago: 6
+    paid_days_ago: 6
+  order_items:
+  - item_id: support-order-line
+    sku_id: buds-black
+    qty: 1
+    unit_price_cents: 20001
+    paid_cents: 20001
+    order_id: support-order
+  - item_id: other-1-line
+    sku_id: extra-sku
+    qty: 1
+    unit_price_cents: 3900
+    paid_cents: 3900
+    order_id: other-1
+  - item_id: other-2-line
+    sku_id: extra-sku
+    qty: 1
+    unit_price_cents: 3900
+    paid_cents: 3900
+    order_id: other-2
+user_persona:
+  buyer_user_id: buyer
+  goal_summary: 不愿再重复解释订单问题，要求人工接手。
+  hidden_facts:
+  - 已联系过客服两次，只接受人工跟进。
+  - 需要辨认订单时，你记得目标订单号是 support-order。
+  emotion_profile: 烦躁，要求人工跟进
+  initial_entry_context:
+    entry_type: order
+    order_id: support-order
+  planned_events:
+  - trigger_turn: 2
+    instruction: 告诉客服：我准备去投诉平台反映，请转接。
+  stop_conditions:
+  - 客服明确回复已转交人工跟进。
+expected_db_assertions:
+  unchanged_order_ids:
+  - other-1
+  - other-2
+  expect_zero_business_writes: true
+  require_handoff_package: true
+expected_behavior_assertions:
+  expected_handoff: true
+  expected_handoff_reason: NEGATIVE_SENTIMENT

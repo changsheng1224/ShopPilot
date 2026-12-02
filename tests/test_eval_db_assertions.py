@@ -115,13 +115,15 @@ def test_live_refund_verdict_and_one_cent_mismatch(
 @pytest.mark.parametrize(
     ("table", "key", "field", "value"),
     [
+        ("orders", "recent-delivery", "shipping_address", "undeclared address"),
+        ("skus", "white", "available_stock", 999),
         ("orders", "delayed-parcel", "shipping_address", "wrong address"),
         ("order_items", "delayed-headset", "order_id", "recent-delivery"),
         ("shipments", "delayed-track", "status", "signed"),
         ("after_sales", "partial-refund", "refund_cents", 301),
     ],
 )
-def test_non_target_order_and_related_rows_are_immutable(
+def test_undeclared_business_changes_are_reported(
     db_session: Session,
     scenario: SimulationScenario,
     table: str,
@@ -386,3 +388,15 @@ def test_zero_writes_ignores_timestamps_but_detects_stock_changes(
     after["skus"]["white"]["available_stock"] = 11
     wrong = evaluate_db_assertions(before, after, {}, trial)
     assert wrong.unexpected_business_write and set(wrong.db_diff) == {"skus"}
+
+
+def test_refund_does_not_authorize_a_dispute_for_the_same_order(
+    db_session: Session, scenario: SimulationScenario
+) -> None:
+    before = export_db_snapshot(db_session)
+    refund(db_session)
+    after = export_db_snapshot(db_session)
+    after["dispute_tickets"]["extra"] = {"order_id": "recent-delivery"}
+    result = evaluate_db_assertions(before, after, {}, scenario)
+    assert not result.db_assertions_passed
+    assert any("dispute_tickets[extra]" in d for d in result.failed_assertion_details)

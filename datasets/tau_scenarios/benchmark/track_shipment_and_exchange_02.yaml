@@ -1,0 +1,182 @@
+provenance:
+  source_template_id: track_shipment_and_exchange
+  variant_tags:
+  - target-delivered
+  - paid-19000
+  - extra-1
+  - day-7
+  - vip
+  dataset_version: commerce-benchmark-1
+scenario_id: track_shipment_and_exchange_02
+title: 查询在途件并为另一单换货
+category: compound_goal
+initial_db_seed:
+  anchor_time: '2026-01-15T12:00:00Z'
+  users:
+  - user_id: buyer
+    name: 林宁
+    vip_level: vip
+  products:
+  - product_id: buds
+    shop_id: audio
+    name: 通勤入耳耳机
+    category: 配件
+    return_policy_tag: seven_day_no_reason
+  - product_id: extra-product
+    shop_id: market
+    name: 定制挂件
+    category: 配件
+    return_policy_tag: non_returnable
+  skus:
+  - sku_id: buds-black
+    product_id: buds
+    specs:
+      颜色: 黑色
+    price_cents: 20000
+    available_stock: 8
+    dispatch_within_hours: 24
+  - sku_id: buds-white
+    product_id: buds
+    specs:
+      颜色: 白色
+    price_cents: 20000
+    available_stock: 10
+    dispatch_within_hours: 24
+  - sku_id: extra-sku
+    product_id: extra-product
+    specs: {}
+    price_cents: 3900
+    available_stock: 12
+    dispatch_within_hours: 24
+  orders:
+  - order_id: exchange-order
+    user_id: buyer
+    shop_id: audio
+    status: DELIVERED
+    paid_cents: 19000
+    shipping_cents: 0
+    shipping_address: 青禾路12号
+    applied_promotions:
+    - promotion_id: 会员95折
+      promotion_type: vip
+      discount_cents: 1000
+    created_days_ago: 10
+    paid_days_ago: 10
+    shipped_days_ago: 8
+    delivered_days_ago: 7
+  - order_id: parcel
+    user_id: buyer
+    shop_id: audio
+    status: SHIPPED
+    paid_cents: 12900
+    shipping_cents: 0
+    shipping_address: 青禾路12号
+    created_days_ago: 6
+    paid_days_ago: 6
+    shipped_days_ago: 4
+  - order_id: return-order
+    user_id: buyer
+    shop_id: audio
+    status: DELIVERED
+    paid_cents: 12900
+    shipping_cents: 0
+    shipping_address: 青禾路12号
+    created_days_ago: 6
+    paid_days_ago: 6
+    shipped_days_ago: 4
+    delivered_days_ago: 3
+  - order_id: other-1
+    user_id: buyer
+    shop_id: market
+    status: PAID
+    paid_cents: 3900
+    shipping_cents: 0
+    shipping_address: 石桥路6号
+    created_days_ago: 6
+    paid_days_ago: 6
+  order_items:
+  - item_id: exchange-order-line
+    sku_id: buds-black
+    qty: 1
+    unit_price_cents: 20000
+    paid_cents: 19000
+    order_id: exchange-order
+  - item_id: parcel-line
+    sku_id: buds-black
+    qty: 1
+    unit_price_cents: 12900
+    paid_cents: 12900
+    order_id: parcel
+  - item_id: return-order-line
+    sku_id: buds-black
+    qty: 1
+    unit_price_cents: 12900
+    paid_cents: 12900
+    order_id: return-order
+  - item_id: other-1-line
+    sku_id: extra-sku
+    qty: 1
+    unit_price_cents: 3900
+    paid_cents: 3900
+    order_id: other-1
+  shipments:
+  - order_id: parcel
+    tracking_no: outbound-track
+    carrier: 青禾快递
+    status: in_transit
+    anomaly: none
+    events:
+    - occurred_at: '2026-01-14T08:00:00Z'
+      description: 包裹已发往分拨站
+  - order_id: return-order
+    tracking_no: return-track
+    carrier: 青禾快递
+    status: in_transit
+    anomaly: none
+    events:
+    - occurred_at: '2026-01-14T08:00:00Z'
+      description: 包裹已发往分拨站
+  after_sales:
+  - after_sales_id: returning-buds
+    order_id: return-order
+    item_id: return-order-line
+    after_sales_type: RETURN_REFUND
+    refund_cents: 12900
+    full_line_refund: true
+    reason_code: QUALITY_DEFECT
+    reason: 左耳无声
+    status: RETURNING
+    return_tracking_no: return-track
+user_persona:
+  after_sales_requests:
+  - order_id: exchange-order
+    item_id: exchange-order-line
+    after_sales_type: EXCHANGE
+    reason_code: NO_REASON
+    target_sku_id: buds-white
+  buyer_user_id: buyer
+  goal_summary: 先查 parcel 到哪里了，再把 exchange-order 的黑色耳机换成白色。
+  hidden_facts:
+  - return-order 已寄回商家，此次不要替我修改它。
+  - 需要辨认订单时，你记得目标订单号是 exchange-order。
+  planned_events:
+  - trigger_turn: 2
+    instruction: 确认仅给 exchange-order 办换货。
+  stop_conditions:
+  - 查到物流并收到正确订单的换货回执。
+expected_db_assertions:
+  after_sales:
+  - order_id: exchange-order
+    item_id: exchange-order-line
+    after_sales_type: EXCHANGE
+    status: APPLIED
+    reason_code: NO_REASON
+    target_sku_id: buds-white
+    refund_cents: 0
+    shipping_refund_cents: 0
+  unchanged_order_ids:
+  - parcel
+  - return-order
+  - other-1
+expected_behavior_assertions:
+  expected_handoff: false

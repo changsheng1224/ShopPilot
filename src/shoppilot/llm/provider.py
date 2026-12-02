@@ -171,6 +171,7 @@ def create_chat_model(settings: Settings) -> ChatModelProtocol:
         )
     client = ChatOpenAI(
         model=settings.llm_model,
+        temperature=settings.llm_temperature,
         base_url=str(settings.llm_base_url),
         api_key=settings.llm_api_key,
         timeout=settings.llm_timeout_seconds,

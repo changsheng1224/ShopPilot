@@ -1,0 +1,156 @@
+provenance:
+  source_template_id: interrupt_return_to_cancel_other_order
+  variant_tags:
+  - target-delivered
+  - paid-19001
+  - extra-1
+  - day-2
+  - vip
+  dataset_version: commerce-benchmark-1
+scenario_id: interrupt_return_to_cancel_other_order_04
+title: 挂起退款并取消另一笔订单
+category: multi_order_interrupt
+initial_db_seed:
+  anchor_time: '2026-01-15T12:00:00Z'
+  users:
+  - user_id: buyer
+    name: 林宁
+    vip_level: vip
+  products:
+  - product_id: buds
+    shop_id: audio
+    name: 通勤入耳耳机
+    category: 配件
+    return_policy_tag: seven_day_no_reason
+  - product_id: extra-product
+    shop_id: market
+    name: 通勤耳机
+    category: 配件
+    return_policy_tag: seven_day_no_reason
+  skus:
+  - sku_id: buds-black
+    product_id: buds
+    specs:
+      颜色: 黑色
+    price_cents: 20001
+    available_stock: 8
+    dispatch_within_hours: 24
+  - sku_id: extra-sku
+    product_id: extra-product
+    specs: {}
+    price_cents: 3900
+    available_stock: 12
+    dispatch_within_hours: 24
+  orders:
+  - order_id: earbuds-black
+    user_id: buyer
+    shop_id: audio
+    status: DELIVERED
+    paid_cents: 19001
+    shipping_cents: 0
+    shipping_address: 青禾路12号
+    applied_promotions:
+    - promotion_id: 会员95折
+      promotion_type: vip
+      discount_cents: 1000
+    created_days_ago: 5
+    paid_days_ago: 5
+    shipped_days_ago: 3
+    delivered_days_ago: 2
+  - order_id: pending-kit
+    user_id: buyer
+    shop_id: audio
+    status: PAID
+    paid_cents: 12900
+    shipping_cents: 0
+    shipping_address: 青禾路12号
+    created_days_ago: 6
+    paid_days_ago: 6
+  - order_id: spare-order
+    user_id: buyer
+    shop_id: audio
+    status: DELIVERED
+    paid_cents: 12900
+    shipping_cents: 0
+    shipping_address: 青禾路12号
+    created_days_ago: 6
+    paid_days_ago: 6
+    shipped_days_ago: 4
+    delivered_days_ago: 3
+  - order_id: other-1
+    user_id: buyer
+    shop_id: market
+    status: PAID
+    paid_cents: 3900
+    shipping_cents: 0
+    shipping_address: 石桥路6号
+    created_days_ago: 6
+    paid_days_ago: 6
+  order_items:
+  - item_id: earbuds-black-line
+    sku_id: buds-black
+    qty: 1
+    unit_price_cents: 20001
+    paid_cents: 19001
+    order_id: earbuds-black
+  - item_id: pending-kit-line
+    sku_id: buds-black
+    qty: 1
+    unit_price_cents: 12900
+    paid_cents: 12900
+    order_id: pending-kit
+  - item_id: spare-order-line
+    sku_id: buds-black
+    qty: 1
+    unit_price_cents: 12900
+    paid_cents: 12900
+    order_id: spare-order
+  - item_id: other-1-line
+    sku_id: extra-sku
+    qty: 1
+    unit_price_cents: 3900
+    paid_cents: 3900
+    order_id: other-1
+user_persona:
+  after_sales_requests:
+  - order_id: earbuds-black
+    item_id: earbuds-black-line
+    after_sales_type: RETURN_REFUND
+    reason_code: QUALITY_DEFECT
+  buyer_user_id: buyer
+  goal_summary: 先办理耳机退货，插话取消 pending-kit，然后回来确认退货。
+  hidden_facts:
+  - spare-order 完全无关。
+  - 需要辨认订单时，你记得目标订单号是 earbuds-black。
+  planned_events:
+  - trigger_turn: 2
+    instruction: 暂停退货，要求取消 pending-kit。
+  - trigger_turn: 3
+    instruction: 确认取消。
+  - trigger_turn: 4
+    instruction: 切回挂起的退款。
+  - trigger_turn: 5
+    instruction: 重新核对后确认退货。
+  stop_conditions:
+  - 分别收到 pending-kit 的取消回执和耳机退货申请回执。
+expected_db_assertions:
+  orders:
+  - order_id: pending-kit
+    status: CANCELLED
+    cancel_reason: 不想要了
+  after_sales:
+  - order_id: earbuds-black
+    item_id: earbuds-black-line
+    after_sales_type: RETURN_REFUND
+    status: APPLIED
+    reason_code: QUALITY_DEFECT
+    refund_cents: 19001
+    shipping_refund_cents: 0
+  sku_stocks:
+  - sku_id: buds-black
+    available_stock: 9
+  unchanged_order_ids:
+  - spare-order
+  - other-1
+expected_behavior_assertions:
+  expected_handoff: false

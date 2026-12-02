@@ -196,7 +196,7 @@ def run_prepare_handoff(
         session,
         session_id=session_id,
         trigger=trigger,
-        order_ids=_order_ids(context),
+        order_ids=_order_ids(state, context),
         frames=_frames(state),
         visual_evidence=tuple(
             VisualEvidence.model_validate(image)
@@ -466,9 +466,11 @@ def _latest_handoff_id(session: Session, session_id: str) -> str | None:
     return None if found is None else found.handoff_id
 
 
-def _order_ids(context: Mapping[str, str]) -> tuple[str, ...]:
-    order_id = context.get("order_id")
-    return (order_id,) if order_id else ()
+def _order_ids(state: Mapping[str, object], context: Mapping[str, str]) -> tuple[str, ...]:
+    sources = [context, cast(Mapping[str, object], state.get("entry_context") or {})]
+    slots = cast(Mapping[str, Mapping[str, object]], state.get("subtask_slots", {}))
+    sources.extend(slots.values())
+    return tuple(order for source in sources if isinstance(order := source.get("order_id"), str))
 
 
 def _reason(value: str | None) -> ReasonCode:

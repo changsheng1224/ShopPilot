@@ -14,7 +14,7 @@ from shoppilot.contracts.simulation import (
     ScenarioEvalResult,
     SimulationScenario,
 )
-from shoppilot.db.migrations import migration_config, upgrade_head
+from shoppilot.db.migrations import migration_config
 from shoppilot.db.models import QaReport
 from shoppilot.db.seeder import demo_seed_path, reset_and_load_seed
 from shoppilot.db.session import create_db_engine
@@ -154,7 +154,12 @@ def test_result_handles_historical_records_and_interrupted_trials() -> None:
     )
     result = ScenarioEvalResult.model_validate(failed)
     assert ScenarioEvalResult.model_validate_json(result.model_dump_json()) == result
-    for change in ({"infra_error": None}, {"objective_verdict": "pass"}):
+    for change in (
+        {"infra_error": None},
+        {"objective_verdict": "pass"},
+        {"policy_compliant": False},
+        {"db_assertions_passed": True},
+    ):
         with pytest.raises(ValidationError):
             ScenarioEvalResult.model_validate({**failed, **change})
     for bad in (-1.0, float("nan"), float("inf")):
@@ -217,7 +222,7 @@ def test_report_migration_is_reversible(tmp_db_url: str) -> None:
     cfg = migration_config(tmp_db_url)
     engine = create_db_engine(tmp_db_url)
     try:
-        upgrade_head(tmp_db_url)
+        command.upgrade(cfg, "0007_eval_qa_reports")
         command.downgrade(cfg, "-1")
         assert "qa_reports" not in inspect(engine).get_table_names()
         assert "sessions" in inspect(engine).get_table_names()

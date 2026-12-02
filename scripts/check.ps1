@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory, Position = 0)]
-    [ValidateSet('lint', 'typecheck', 'test')]
+    [ValidateSet('lint', 'complexity', 'typecheck', 'test')]
     [string]$Check,
     [Parameter(ValueFromRemainingArguments)]
     [string[]]$Targets
@@ -13,6 +13,7 @@ try {
     }
     switch ($Check) {
         'lint'      { poetry run ruff check @Targets }
+        'complexity' { poetry run ruff check --select C901 --config 'lint.mccabe.max-complexity = 20' @Targets }
         'typecheck' { poetry run mypy @Targets }
         'test'      { poetry run pytest @Targets }
     }

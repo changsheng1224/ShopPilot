@@ -3,6 +3,26 @@
   "buyer_messages": [
     "limit-camera 的相机有货损，要退货退款。"
   ],
+  "baseline_steps": [
+    {
+      "tool_calls": [
+        {
+          "id": "transfer_to_human",
+          "name": "transfer_to_human",
+          "args": {
+            "reason_code": "AMOUNT_EXCEEDED",
+            "summary": "相机货损，350元退款需人工审批。"
+          }
+        }
+      ]
+    },
+    {
+      "text": "已转交人工审批。"
+    },
+    {
+      "text": "请等待人工接手。"
+    }
+  ],
   "sut_steps": {
     "planner": [
       {

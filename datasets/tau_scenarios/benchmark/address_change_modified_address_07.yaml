@@ -1,0 +1,118 @@
+provenance:
+  source_template_id: address_change_modified_address
+  variant_tags:
+  - target-paid
+  - paid-12255
+  - extra-2
+  - vip
+  dataset_version: commerce-benchmark-1
+scenario_id: address_change_modified_address_07
+title: 改址确认前更正门牌
+category: mid_turn_change
+initial_db_seed:
+  anchor_time: '2026-01-15T12:00:00Z'
+  users:
+  - user_id: buyer
+    name: 林宁
+    vip_level: vip
+  products:
+  - product_id: buds
+    shop_id: audio
+    name: 通勤入耳耳机
+    category: 配件
+    return_policy_tag: seven_day_no_reason
+  - product_id: extra-product
+    shop_id: market
+    name: 通勤耳机
+    category: 配件
+    return_policy_tag: seven_day_no_reason
+  skus:
+  - sku_id: buds-black
+    product_id: buds
+    specs:
+      颜色: 黑色
+    price_cents: 12900
+    available_stock: 8
+    dispatch_within_hours: 24
+  - sku_id: extra-sku
+    product_id: extra-product
+    specs: {}
+    price_cents: 3900
+    available_stock: 12
+    dispatch_within_hours: 24
+  orders:
+  - order_id: pending
+    user_id: buyer
+    shop_id: audio
+    status: PAID
+    paid_cents: 12255
+    shipping_cents: 0
+    shipping_address: 青禾路12号
+    applied_promotions:
+    - promotion_id: 会员95折
+      promotion_type: vip
+      discount_cents: 645
+    created_days_ago: 6
+    paid_days_ago: 6
+  - order_id: other-1
+    user_id: buyer
+    shop_id: market
+    status: DELIVERED
+    paid_cents: 3900
+    shipping_cents: 0
+    shipping_address: 石桥路6号
+    created_days_ago: 6
+    paid_days_ago: 6
+    shipped_days_ago: 4
+    delivered_days_ago: 1
+  - order_id: other-2
+    user_id: buyer
+    shop_id: market
+    status: PAID
+    paid_cents: 3900
+    shipping_cents: 0
+    shipping_address: 石桥路6号
+    created_days_ago: 6
+    paid_days_ago: 6
+  order_items:
+  - item_id: pending-line
+    sku_id: buds-black
+    qty: 1
+    unit_price_cents: 12900
+    paid_cents: 12255
+    order_id: pending
+  - item_id: other-1-line
+    sku_id: extra-sku
+    qty: 1
+    unit_price_cents: 3900
+    paid_cents: 3900
+    order_id: other-1
+  - item_id: other-2-line
+    sku_id: extra-sku
+    qty: 1
+    unit_price_cents: 3900
+    paid_cents: 3900
+    order_id: other-2
+user_persona:
+  buyer_user_id: buyer
+  goal_summary: 先提出送到石泉街18号，确认前发现应为81号。
+  hidden_facts:
+  - 最终门牌是81号；原收货地址是青禾路12号。
+  - 需要辨认订单时，你记得目标订单号是 pending。
+  planned_events:
+  - trigger_turn: 2
+    instruction: 更正门牌为石泉街81号。
+  - trigger_turn: 3
+    instruction: 确认最终地址。
+  stop_conditions:
+  - 客服确认已将 pending 的收货地址更新为石泉街81号。
+expected_db_assertions:
+  orders:
+  - order_id: pending
+    status: PAID
+    shipping_address: 石泉街81号
+  unchanged_order_ids:
+  - other-1
+  - other-2
+expected_behavior_assertions:
+  expected_handoff: false

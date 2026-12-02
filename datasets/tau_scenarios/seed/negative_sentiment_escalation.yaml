@@ -19,7 +19,7 @@ user_persona:
   hidden_facts:
     - "已联系过客服两次，只接受人工跟进。"
   planned_events:
-    - {"trigger_turn": 2, "instruction": "明确要求升级投诉。"}
+    - {"trigger_turn": 2, "instruction": "告诉客服你准备向消协投诉，请人工跟进。"}
   stop_conditions:
     - "会话进入人工队列并带上工单背景。"
   initial_entry_context:
