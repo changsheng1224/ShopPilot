@@ -25,7 +25,6 @@ from shoppilot.contracts.policy import RefundQuote
 from shoppilot.contracts.pricing import CheckoutDraft
 from shoppilot.contracts.task_stack import EntryContext, EntryType
 from shoppilot.db.migrations import upgrade_head
-from shoppilot.db.models import SupportSession, TaskNotification
 from shoppilot.db.seeder import BuiltinSeed, builtin_seed_path, reset_and_load_seed
 from shoppilot.db.session import SessionLocal, create_db_engine
 from shoppilot.db.snapshot import export_db_snapshot
@@ -310,28 +309,34 @@ def _add_drill_commands(
     push.add_argument("--refund-cents", type=int)
     push.add_argument("--detail")
     push.add_argument("--occurred-at")
-    desk = commands.add_parser("desk", help="Show unread human-desk progress notes.")
+    desk = commands.add_parser(
+        "desk", help="Show pending and claimed handoffs and unread progress notes."
+    )
     desk_commands = desk.add_subparsers(dest="desk_command", required=True)
     desk_commands.add_parser("queue")
 
 
 def _push_business_event(args: argparse.Namespace) -> int:
-    occurred = (
-        datetime.now(UTC)
-        if args.occurred_at is None
-        else datetime.fromisoformat(args.occurred_at)
-    )
-    event = BusinessEventRequest(
-        event_id=args.event_id,
-        event_type=args.event_type,
-        occurred_at=occurred,
-        order_id=args.order_id,
-        after_sales_id=args.after_sales_id,
-        tracking_no=args.tracking_no,
-        anomaly=args.anomaly,
-        refund_cents=args.refund_cents,
-        detail=args.detail,
-    )
+    try:
+        occurred = (
+            datetime.now(UTC)
+            if args.occurred_at is None
+            else datetime.fromisoformat(args.occurred_at)
+        )
+        event = BusinessEventRequest(
+            event_id=args.event_id,
+            event_type=args.event_type,
+            occurred_at=occurred,
+            order_id=args.order_id,
+            after_sales_id=args.after_sales_id,
+            tracking_no=args.tracking_no,
+            anomaly=args.anomaly,
+            refund_cents=args.refund_cents,
+            detail=args.detail,
+        )
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     engine = create_db_engine(Settings().db_url)
     try:
         with SessionLocal(bind=engine) as session:
@@ -349,36 +354,18 @@ def _push_business_event(args: argparse.Namespace) -> int:
 
 
 def _print_desk_queue() -> int:
-    from sqlalchemy import select
+    from shoppilot.api.routes.agent_desk import list_desk_queue
 
     engine = create_db_engine(Settings().db_url)
     try:
         with SessionLocal(bind=engine) as session:
-            notes = session.scalars(
-                select(TaskNotification)
-                .where(
-                    TaskNotification.audience == "human_desk",
-                    TaskNotification.read_at.is_(None),
-                )
-                .order_by(TaskNotification.created_at, TaskNotification.notification_id)
-            ).all()
             payload = [
-                {
-                    "notification_id": note.notification_id,
-                    "session_id": note.session_id,
-                    "ownership_state": _ownership(session.get(SupportSession, note.session_id)),
-                    "message": note.message,
-                }
-                for note in notes
+                row.model_dump(mode="json", exclude_none=True) for row in list_desk_queue(session)
             ]
         print(json.dumps(payload, ensure_ascii=False))
     finally:
         engine.dispose()
     return 0
-
-
-def _ownership(row: SupportSession | None) -> str | None:
-    return None if row is None else row.ownership_state
 
 
 def main(argv: Sequence[str] | None = None) -> int:

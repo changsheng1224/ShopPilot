@@ -14,12 +14,11 @@ from test_after_sales_e2e import Claim, case_model, conversation
 
 from shoppilot.agents.aggregator import ModelFor
 from shoppilot.api.app import create_app
-from shoppilot.api.routes.agent_desk import DeskQueueEntry
 from shoppilot.config import Settings
 from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
 from shoppilot.contracts.events import BusinessEventRequest, BusinessEventResult
 from shoppilot.contracts.fsm import ChatResponse
-from shoppilot.contracts.handoff import HandoffPackage
+from shoppilot.contracts.handoff import DeskQueueItem, HandoffPackage
 from shoppilot.db.models import (
     AfterSales,
     HandoffPackageRecord,
@@ -306,15 +305,17 @@ def test_sentiment_and_repeated_failure_escalate_but_a_routine_return_does_not(
 
 def test_return_to_ai_lets_the_buyer_continue(db_session: Session, config: Settings) -> None:
     del db_session
-    planner = _RecordingPlanner([_clarify("推荐同店黑色耳机。")])
+    planner = _RecordingPlanner([_clarify("请再说明。")] * 2 + [_clarify("推荐同店黑色耳机。")])
     with _client(config, _routes(planner, _suggestions(1))) as web:
         _seed(web)
-        _chat(web, "你们是骗子", "resume-ai")
+        _chat(web, "请帮我看一下", "resume-ai")
+        assert _chat(web, "再查查", "resume-ai").ownership_state == "PENDING_HANDOFF"
         assert _claim(web, _version(web, "resume-ai"), session_id="resume-ai").status_code == 200
         returned = _decide(web, "resume-ai", "return_to_ai")
         assert returned.status_code == 200 and returned.json()["ownership_state"] == "AI_ACTIVE"
         continued = _chat(web, "推荐一款耳机", "resume-ai")
         assert continued.ownership_state == "AI_ACTIVE"
+        assert continued.handoff_id is None
         assert "黑色耳机" in continued.reply and "记下" not in continued.reply
         assert planner.prompts
 
@@ -332,20 +333,29 @@ def test_rejected_decision_writes_no_refund_and_tells_the_buyer(
         assert rejected.status_code == 200
         assert rejected.json()["reply"] == "不符合退货条件"
         assert rejected.json()["ownership_state"] == "HUMAN_OWNED"
+        released = _decide(web, "reject-case", "return_to_ai", reason="交回客服")
+        assert released.status_code == 200 and released.json()["ownership_state"] == "AI_ACTIVE"
     db_session.rollback()
     db_session.expire_all()
     assert _after_sales_count(db_session) == before
     camera = db_session.get(Order, "limit-camera")
     assert camera is not None and camera.version == 1
     audit = db_session.scalars(
-        select(HumanDecisionAudit).where(HumanDecisionAudit.session_id == "reject-case")
+        select(HumanDecisionAudit).where(
+            HumanDecisionAudit.session_id == "reject-case", HumanDecisionAudit.decision == "reject"
+        )
     ).one()
     assert audit.decision == "reject" and audit.human_agent_id == "agent-1"
     assert audit.approved_refund_cents is None
     told = db_session.scalars(
         select(SessionMessage).where(SessionMessage.session_id == "reject-case")
     ).all()
-    assert any(row.sender == "ai_agent" and row.content == "不符合退货条件" for row in told)
+    assert any(
+        row.sender == "human_agent"
+        and row.sender_id == "agent-1"
+        and row.content == "不符合退货条件"
+        for row in told
+    )
 
 
 def _client(config: Settings, model: ModelFor) -> TestClient:
@@ -438,11 +448,11 @@ def _event(event_id: str, event_type: str, **extra: object) -> BusinessEventRequ
     )
 
 
-def _entry(web: TestClient, session_id: str) -> DeskQueueEntry:
+def _entry(web: TestClient, session_id: str) -> DeskQueueItem:
     response = web.get("/api/desk/queue")
     response.raise_for_status()
     return next(
-        DeskQueueEntry.model_validate(item)
+        DeskQueueItem.model_validate(item)
         for item in response.json()
         if item["session_id"] == session_id
     )

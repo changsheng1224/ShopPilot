@@ -249,6 +249,13 @@ def test_fulfillment_and_dispute_card_precedes_handoff(
         )
         ticket = export_db_snapshot(db_session)["dispute_tickets"]
         assert mixed.dispute_bundle.ticket_id in ticket and len(ticket) == 1
+        escalated = turn(web, "我要投诉平台", image=True)
+        assert escalated.ownership_state == "PENDING_HANDOFF"
+        queue = web.get("/api/desk/queue")
+        queue.raise_for_status()
+        evidence = queue.json()[0]["handoff"]["evidence_items"]
+        assert any(entry.get("attachment_id") == "ear-photo" for entry in evidence)
+        assert any(entry.get("ticket_id") == mixed.dispute_bundle.ticket_id for entry in evidence)
 
 
 def test_timeout_idor_and_guarded_public_text(settings: Settings, db_session: Session) -> None:

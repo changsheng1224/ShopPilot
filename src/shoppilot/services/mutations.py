@@ -566,7 +566,7 @@ def advance_after_sales_status(
             status=target_status,
             order_version=order.version,
             support_session_id=support_session_id,
-            refunded=request.refund_id is not None,
+            refunded=target_status == "REFUNDED" or request.refund_id is not None,
         )
         return _receipt(idempotency_key, "after_sales", after_sales_id, version)
 

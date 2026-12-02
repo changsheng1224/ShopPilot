@@ -54,7 +54,7 @@ from shoppilot.contracts.task_stack import EntityClues, EntryContext, TaskFrame
 from shoppilot.contracts.tool_scope import DOMAIN_ALLOWED_TOOLS
 from shoppilot.contracts.tools import ToolResult
 from shoppilot.db.models import SupportSession
-from shoppilot.events.wakeup import ServiceResume, prepare_service_resume, task_facts
+from shoppilot.events.wakeup import prepare_service_resume, task_facts
 from shoppilot.graphs.checkpointer import session_turn_lock
 from shoppilot.graphs.entry_guard import entry_for_turn, explicit_order_switch
 from shoppilot.graphs.legacy_checkpoint import LegacyTurn, read_legacy_turn
@@ -66,8 +66,6 @@ from shoppilot.handoff.gate import (
     admit_buyer_turn,
     apply_human_decision,
     handoff_trigger_from_state,
-    latest_handoff_id,
-    record_human_decision,
     remember_buyer_message,
     run_prepare_handoff,
 )
@@ -111,10 +109,14 @@ def _turn_outputs[T](previous: dict[str, T], changes: dict[str, T]) -> dict[str,
 
 
 def _retain_slot(before: SubtaskSlot, slot: SubtaskSlot) -> SubtaskSlot:
-    saved = before.domain_state.get("active_binding")
-    if not isinstance(saved, dict) or "active_binding" in slot.domain_state:
+    retained = {
+        key: before.domain_state[key]
+        for key in ("active_binding", "service_task_id")
+        if key in before.domain_state and key not in slot.domain_state
+    }
+    if not retained:
         return slot
-    return slot.model_copy(update={"domain_state": {**slot.domain_state, "active_binding": saved}})
+    return slot.model_copy(update={"domain_state": {**slot.domain_state, **retained}})
 
 
 def _retain_binding(before: SubtaskSlot, result: SpecialistResult) -> SpecialistResult:
@@ -136,7 +138,11 @@ class TurnInput(TypedDict):
     handoff_request: NotRequired[Wire | None]
     handoff_prepared: NotRequired[bool]
     pending_service_tasks: NotRequired[list[Wire]]
-    resume_frame: NotRequired[Wire | None]
+    frames: NotRequired[TaskMap]
+    active_frame_id: NotRequired[str | None]
+    frame_stack: NotRequired[list[str]]
+    co_active_frame_ids: NotRequired[list[str]]
+    subtask_slots: NotRequired[Annotated[TaskMap, _merge_tasks]]
 
 
 class SupervisorState(TypedDict, total=False):
@@ -177,7 +183,6 @@ class SupervisorState(TypedDict, total=False):
     handoff_context: Wire
     ownership_state: str | None
     pending_service_tasks: list[Wire]
-    resume_frame: Wire | None
 
 
 class WorkerInput(TypedDict):
@@ -492,27 +497,6 @@ def _redirect_entry(state: SupervisorState, plan: TaskDispatchPlan) -> TaskDispa
     return _annotate_entry(switched, inherited)
 
 
-def _resume_stack(state: SupervisorState, now: datetime, limit: int) -> SupervisorState:
-    raw = state.get("resume_frame")
-    if not isinstance(raw, dict) or state.get("frames"):
-        return SupervisorState()
-    stack = push_frame(
-        TaskStack(),
-        TaskFrame.model_validate(raw),
-        max_open_frames=limit,
-        turn_index=state["turn_index"],
-        now=now,
-        write_epoch=state.get("session_write_count", 0),
-    )
-    payload = stack_payload(stack)
-    return SupervisorState(
-        frames=cast(TaskMap, payload["frames"]),
-        active_frame_id=stack.active_frame_id,
-        frame_stack=list(stack.frame_stack),
-        co_active_frame_ids=list(stack.co_active_frame_ids),
-    )
-
-
 class Supervisor:
     def __init__(
         self,
@@ -638,13 +622,8 @@ class Supervisor:
                     handoff_request=request_wire,
                     handoff_prepared=False,
                 )
-                resumed = self._service_resume(request, new_session=not previous.values)
-                if resumed.tasks:
-                    incoming["pending_service_tasks"] = [
-                        task.model_dump(mode="json") for task in resumed.tasks
-                    ]
-                if resumed.frame is not None:
-                    incoming["resume_frame"] = resumed.frame.model_dump(mode="json")
+                if admission.input_allowed:
+                    self._service_resume(request, prior, incoming)
             try:
                 state = cast(
                     SupervisorState,
@@ -680,39 +659,93 @@ class Supervisor:
                 session.commit()
                 return ownership_snapshot(closed)
 
-    def _service_resume(self, request: ChatRequest, *, new_session: bool) -> ServiceResume:
+    def _service_resume(
+        self, request: ChatRequest, prior: SupervisorState, incoming: TurnInput
+    ) -> None:
         if (
-            not new_session
+            prior
             and request.resume_service_task_id is None
             and request.wakeup_notification_id is None
         ):
-            return ServiceResume()
+            return
         with self.sessions() as session:
-            prepared = prepare_service_resume(
-                session, request, new_session=new_session, now=self.clock()
+            resumed = prepare_service_resume(
+                session, request, new_session=not prior, now=self.clock()
             )
+            if resumed.tasks:
+                incoming["pending_service_tasks"] = [
+                    task.model_dump(mode="json") for task in resumed.tasks
+                ]
+            if resumed.frame is not None:
+                self._resume_stack(prior, incoming, resumed.frame)
             session.commit()
-        return prepared
+
+    def _resume_stack(self, prior: SupervisorState, incoming: TurnInput, frame: TaskFrame) -> None:
+        stack = self._loaded_stack(prior) if prior else TaskStack()
+        key = frame.frame_id
+        existing = stack.frames.get(key)
+        if existing is not None:
+            if existing.domain_state.get("pending_proposal") is not None:
+                raise ShopPilotDomainError(
+                    ErrorCode.INVALID_STATE, "请先完成当前已保存的写入提案。"
+                )
+            if (
+                stack.active_frame_id == key
+                and existing.binding == frame.binding
+                and key in prior.get("subtask_slots", {})
+            ):
+                return
+            stack = TaskStack(
+                frames={k: v for k, v in stack.frames.items() if k != key},
+                active_frame_id=None if stack.active_frame_id == key else stack.active_frame_id,
+                frame_stack=tuple(k for k in stack.frame_stack if k != key),
+                co_active_frame_ids=tuple(k for k in stack.co_active_frame_ids if k != key),
+            )
+        stack = push_frame(
+            stack,
+            frame,
+            max_open_frames=self.settings.max_open_task_frames,
+            turn_index=incoming["turn_index"],
+            now=self.clock(),
+            write_epoch=prior.get("session_write_count", 0),
+        )
+        slot = SubtaskSlot(
+            subtask_id=key,
+            domain=frame.domain,
+            goal=frame.goal,
+            status="active",
+            order_id=frame.binding.order_id,
+            item_id=frame.binding.item_id,
+            order_version=frame.binding.order_version,
+            domain_state={
+                **frame.domain_state,
+                "active_binding": frame.binding.model_dump(mode="json"),
+            },
+        )
+        incoming["subtask_slots"] = {key: slot.model_dump(mode="json")}
+        incoming["frames"] = cast(TaskMap, stack_payload(stack)["frames"])
+        incoming["active_frame_id"] = stack.active_frame_id
+        incoming["frame_stack"] = list(stack.frame_stack)
+        incoming["co_active_frame_ids"] = list(stack.co_active_frame_ids)
 
     def resume_from_human(
         self, session_id: str, body: HumanDecideRequest
     ) -> tuple[HumanDecisionAuditDTO, SupervisorState]:
         config: RunnableConfig = {"configurable": {"thread_id": session_id}}
         with session_turn_lock(session_id):
-            if not self.graph.get_state(config).interrupts:
+            snapshot = self.graph.get_state(config)
+            if not snapshot.values.get("handoff_id") or (
+                not snapshot.interrupts and body.decision not in ("return_to_ai", "resolve")
+            ):
                 raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "没有待恢复的人工挂起。")
             with self.sessions() as session:
-                handoff_id = latest_handoff_id(session, session_id)
-                audit = record_human_decision(session, session_id, body, handoff_id)
+                audit, update = apply_human_decision(session, snapshot.values, body, self.clock())
                 session.commit()
-            payload = body.model_dump(mode="json")
-            payload["approval_id"] = audit.approval_id
-            state = cast(
-                SupervisorState,
-                self.graph.invoke(Command(resume=payload), config, durability="sync"),
-            )
-            self._record_reply_text(session_id, "", state.get("reply", ""))
-            return audit, state
+            if snapshot.interrupts:
+                self.graph.invoke(Command(resume=update), config, durability="sync")
+            else:
+                self.graph.update_state(config, update, as_node="handoff_wait")
+            return audit, cast(SupervisorState, self.graph.get_state(config).values)
 
     def _waiting_state(
         self, previous: SupervisorState, request: ChatRequest, admission: BuyerAdmission
@@ -731,11 +764,7 @@ class Supervisor:
         return state
 
     def _record_reply(self, request: ChatRequest, reply: str) -> None:
-        self._record_reply_text(request.session_id, request.message, reply, request.user_id)
-
-    def _record_reply_text(
-        self, session_id: str, buyer_text: str, reply: str, user_id: str = ""
-    ) -> None:
+        buyer_text = request.message
         if buyer_text and not InputGuard.inspect_user_input(
             buyer_text, max_chars=self.settings.guardrail_max_input_chars
         ).decision.allowed:
@@ -743,12 +772,12 @@ class Supervisor:
         if not buyer_text and not reply:
             return
         with _reply_write, self.sessions() as session:
-            if buyer_text and user_id:
-                remember_buyer_message(session, session_id, user_id, buyer_text)
-            elif session.get(SupportSession, session_id) is None:
+            if buyer_text:
+                remember_buyer_message(session, request.session_id, request.user_id, buyer_text)
+            elif session.get(SupportSession, request.session_id) is None:
                 return
             if reply:
-                append_session_message(session, session_id, "ai_agent", "ai", reply)
+                append_session_message(session, request.session_id, "ai_agent", "ai", reply)
             session.commit()
 
     def _prepare_handoff(self, state: SupervisorState) -> SupervisorState:
@@ -762,12 +791,7 @@ class Supervisor:
         resumed = cast(object, interrupt({"handoff_id": state.get("handoff_id")}))
         if not isinstance(resumed, dict):
             raise ShopPilotDomainError(ErrorCode.VALIDATION_ERROR, "人工裁决缺失。")
-        with self.sessions() as session:
-            update = apply_human_decision(
-                session, state, cast(dict[str, object], resumed), self.clock()
-            )
-            session.commit()
-        return cast(SupervisorState, update)
+        return cast(SupervisorState, resumed)
 
     def _validated_attachments(self, request: ChatRequest) -> list[Wire]:
         if (
@@ -884,7 +908,6 @@ class Supervisor:
                 turn_index=state["turn_index"], guardrail_events=(gate.decision,)
             ).model_dump(mode="json"),
         )
-        admitted.update(_resume_stack(state, self.clock(), self.settings.max_open_task_frames))
         pending = state.get("pending_service_tasks")
         if pending:
             admitted["pending_service_tasks"] = pending
@@ -955,6 +978,8 @@ class Supervisor:
             except ValueError:
                 plan = clarify
                 arranged = self._place(state, plan, session)
+        # End the lookup snapshot before writing counters after an independent ownership audit.
+        with self.sessions() as session:
             trigger = note_planning_outcome(
                 session,
                 self.settings,
@@ -991,6 +1016,7 @@ class Supervisor:
             self._loaded_stack(state),
             message=state["user_message"],
             user_id=state["user_id"],
+            session_id=state["session_id"],
             turn_index=state["turn_index"],
             write_epoch=state.get("session_write_count", 0),
             write_events=read_events(state.get("write_events")),

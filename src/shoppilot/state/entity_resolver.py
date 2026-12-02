@@ -65,6 +65,7 @@ class UnresolvedResolution(ReadModel):
     kind: Literal["unresolved"] = "unresolved"
     message: str
     defer: bool = False
+    foreign_order: bool = False
 
 
 type ResolutionResult = BoundResolution | AmbiguousResolution | UnresolvedResolution
@@ -128,7 +129,7 @@ class EntityResolver:
             return self._pending(request, clues)
         owned, foreign = self._named_ids(request, clues)
         if foreign:
-            return UnresolvedResolution(message=VERIFY_ORDER)
+            return UnresolvedResolution(message=VERIFY_ORDER, foreign_order=True)
         if owned:
             # Several bare ids and no planner clues belong to the specialist, as in one
             # buyer sentence that names a different order for each domain.

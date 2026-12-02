@@ -12,26 +12,21 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from test_after_sales_e2e import RETURN, case_model, conversation
 
-from shoppilot.agents.aggregator import ModelFor
 from shoppilot.api.app import create_app
 from shoppilot.config import Settings
 from shoppilot.contracts.fsm import ChatResponse
 from shoppilot.contracts.handoff import SessionOwnershipDTO
 from shoppilot.db.models import AfterSales, Order, ServiceTask, SupportSession
 from shoppilot.guardrails.audit import list_guardrail_audits
-from shoppilot.llm import ChatModelProtocol
-from shoppilot.llm.fake import ScriptedFakeChatModel, ScriptedStep
-from shoppilot.llm.provider import AssistantReply, Messages
+from shoppilot.llm.fake import RoutedFakeChatModel, ScriptedFakeChatModel, ScriptedStep, ScriptRoute
+from shoppilot.llm.provider import AssistantReply, ChatModelProtocol, Messages
 
 SEED = {"seed_file": "demo_base.yaml"}
 
 
 class RecordingPlanner(ScriptedFakeChatModel):
-    def __init__(self) -> None:
-        question = "请选择要继续的事项。"
-        super().__init__(
-            [ScriptedStep(structured={"action": "clarify", "clarification_question": question})] * 4
-        )
+    def __init__(self, steps: list[ScriptedStep]) -> None:
+        super().__init__(steps)
         self.prompts: list[str] = []
 
     def invoke(
@@ -39,14 +34,6 @@ class RecordingPlanner(ScriptedFakeChatModel):
     ) -> AssistantReply:
         self.prompts.append(str(messages))
         return super().invoke(messages, response_schema=response_schema)
-
-
-def _planner_only(planner: RecordingPlanner) -> ModelFor:
-    def model(route: object) -> ChatModelProtocol:
-        assert route == "planner", route
-        return planner
-
-    return model
 
 
 @pytest.fixture
@@ -114,9 +101,41 @@ def test_closed_return_resumes_from_the_latest_order_version(
     case.status = "RECEIVED"
     db_session.commit()
 
-    planner = RecordingPlanner()
-    with TestClient(create_app(config, _planner_only(planner))) as web:
-        opened = _chat(web, "你好", "s2", entry_context={"entry_type": "platform"})
+    planner = RecordingPlanner(
+        [
+            ScriptedStep(
+                structured={
+                    "action": "dispatch",
+                    "subtasks": [{"subtask_id": "shopping", "domain": "sales", "goal": "选购耳机"}],
+                }
+            ),
+            ScriptedStep(
+                structured={
+                    "action": "dispatch",
+                    "subtasks": [
+                        {
+                            "subtask_id": task.task_id,
+                            "domain": "after_sales",
+                            "goal": "核对售后进度",
+                        }
+                    ],
+                }
+            ),
+        ]
+    )
+    intake = ScriptedStep(structured={"intent": "RETURN_REFUND", "reason_code": "DAMAGED"})
+    workers = RoutedFakeChatModel(
+        {
+            "sales": [ScriptedStep(structured={"action": "clarify", "preferences": "耳机"})],
+            "after_sales": [intake, *conversation(RETURN)[1:3]],
+        }
+    )
+
+    def model(route: ScriptRoute) -> ChatModelProtocol:
+        return planner if route == "planner" else workers.for_role(route)
+
+    with TestClient(create_app(config, model)) as web:
+        opened = _chat(web, "想买耳机", "s2", entry_context={"entry_type": "platform"})
         assert opened.pending_service_tasks and len(opened.pending_service_tasks) == 1
         projected = opened.pending_service_tasks[0]
         assert projected.task_id == task.task_id
@@ -127,13 +146,25 @@ def test_closed_return_resumes_from_the_latest_order_version(
         assert "delayed-parcel" not in prompt and "user_id" not in prompt
         resumed = _chat(
             web,
-            "继续办昨天的退货",
+            "帮我核对进度",
             "s2",
             entry_context={"entry_type": "shop", "shop_id": "audio"},
             resume_service_task_id=task.task_id,
         )
-        assert resumed.task_stack and resumed.task_stack[0].binding.order_version == 5
-        assert resumed.task_stack[0].binding.order_id == "recent-delivery"
+        assert resumed.subtasks and resumed.subtasks[0].subtask_id == task.task_id
+        facts = resumed.subtasks[0].structured_facts
+        assert (facts["order_id"], facts["item_id"], facts["order_version"]) == (
+            "recent-delivery",
+            "recent-headset",
+            5,
+        )
+        assert resumed.task_stack and resumed.task_stack[0].frame_id == "shopping"
+        assert resumed.task_stack[0].status == "suspended"
+        graph = cast(FastAPI, web.app).state.chat_service.supervisor.graph
+        saved = graph.get_state({"configurable": {"thread_id": "s2"}}).values
+        slot = saved["subtask_slots"][task.task_id]["domain_state"]
+        assert slot["service_task_id"] == task.task_id
+        assert slot["active_binding"]["order_version"] == 5
         stolen = web.post(
             "/api/chat",
             json={
