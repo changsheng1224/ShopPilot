@@ -11,7 +11,7 @@ const owners: Record<OwnershipState, string> = {
 };
 
 export function TopBar() {
-  const { state, reset, reloadCatalog } = useWorkbench();
+  const { state, deskBusy, reset, reloadCatalog } = useWorkbench();
   const { session, pending } = state;
   return <header>
     <div className="masthead">
@@ -29,12 +29,12 @@ export function TopBar() {
       <span className="nav-label">演练剧本</span>
       <div className="preset-list">
         {state.catalog.map(p => <button key={p.preset_id} className="preset" title={p.title}
-          aria-pressed={(pending ?? session?.preset.preset_id) === p.preset_id} disabled={pending !== null}
+          aria-pressed={(pending ?? session?.preset.preset_id) === p.preset_id} disabled={deskBusy || pending !== null}
           onClick={() => void reset(p.preset_id)}>{labels[p.preset_id]}</button>)}
         {state.loadingCatalog && <span role="status">正在加载剧本…</span>}
         {!state.loadingCatalog && !state.catalog.length && <button onClick={reloadCatalog}>重新加载剧本</button>}
       </div>
-      <button className="reset-button" disabled={!session || pending !== null}
+      <button className="reset-button" disabled={!session || deskBusy || pending !== null}
         onClick={() => session && void reset(session.preset.preset_id)}><span aria-hidden="true">↺</span> 重置当前剧本</button>
     </nav>
   </header>;

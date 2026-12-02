@@ -190,6 +190,8 @@ function useWorkbenchController(api: WorkbenchApi) {
   const scope = useRef(new AbortController());
   const syncing = useRef<AbortController | null>(null);
   const resetting = useRef(false);
+  const writing = useRef(false);
+  const [deskBusy, setDeskBusy] = useState(false);
   const sending = useRef(false);
   const [catalogAttempt, setCatalogAttempt] = useState(0);
 
@@ -207,7 +209,7 @@ function useWorkbenchController(api: WorkbenchApi) {
 
   async function reset(preset: w.DemoPresetId) {
     // Serialise destructive resets. Cancelling a fetch cannot undo an accepted server reset.
-    if (resetting.current) return;
+    if (resetting.current || writing.current) return;
     resetting.current = true;
     scope.current.abort();
     syncing.current?.abort();
@@ -250,6 +252,24 @@ function useWorkbenchController(api: WorkbenchApi) {
     });
   }
 
+  async function deskOperation<T>(operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    if (!state.session || resetting.current || writing.current) throw new Error("请等待当前操作完成。");
+    writing.current = true;
+    setDeskBusy(true);
+    const signal = scope.current.signal;
+    try {
+      return await operation(signal);
+    } finally {
+      try {
+        // Even a rejected claim can mean another agent now owns the selected session.
+        if (!signal.aborted) await syncSession(state.session);
+      } finally {
+        writing.current = false;
+        setDeskBusy(false);
+      }
+    }
+  }
+
   type SendOptions = Omit<w.StreamRequest, "session_id" | "user_id" | "message">;
 
   async function sendTurn(session: NonNullable<WorkbenchState["session"]>, message: string, options: SendOptions) {
@@ -281,7 +301,7 @@ function useWorkbenchController(api: WorkbenchApi) {
 
   function wakeFromNotification(note: w.TaskNotificationDTO) {
     const session = state.session;
-    if (!session || sending.current || resetting.current || note.read_at ||
+    if (!session || sending.current || writing.current || resetting.current || note.read_at ||
         note.audience !== "buyer" || note.user_id !== session.preset.buyer_user_id) return;
     scope.current.abort();
     syncing.current?.abort();
@@ -294,7 +314,7 @@ function useWorkbenchController(api: WorkbenchApi) {
   }
 
   const turn = useMemo(() => projectTurn(state.events), [state.events]);
-  return { state, turn, api, reset, send, wakeFromNotification, syncLiveState: () => syncSession(state.session), reloadCatalog: () => setCatalogAttempt(n => n + 1) };
+  return { state, turn, api, deskOperation, deskBusy, reset, send, wakeFromNotification, syncLiveState: () => syncSession(state.session), reloadCatalog: () => setCatalogAttempt(n => n + 1) };
 }
 const Store = createContext<ReturnType<typeof useWorkbenchController> | null>(null);
 

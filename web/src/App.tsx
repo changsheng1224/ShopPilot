@@ -2,13 +2,15 @@ import { useState } from "react";
 import { TopBar } from "./components/TopBar";
 import { BuyerPane } from "./components/buyer/BuyerPane";
 import { InspectorPane } from "./components/inspector/InspectorPane";
-import { EmptyState } from "./components/ui/Primitives";
+import { DeskAndEventsPane } from "./components/desk/DeskAndEventsPane";
 import { useWorkbench } from "./state/workbenchStore";
 
 export function App() {
   const { state } = useWorkbench();
   const [tab, setTab] = useState<"trace" | "desk">("trace");
-  const pending = state.queue.filter(item => item.ownership_state === "PENDING_HANDOFF").length;
+  const pendingIds = new Set(state.queue.filter(item => item.ownership_state === "PENDING_HANDOFF").map(item => item.session_id));
+  if (state.session && state.ownership === "PENDING_HANDOFF") pendingIds.add(state.session.session_id);
+  const pending = pendingIds.size;
   const unread = state.notifications.filter(item => !item.read_at).length;
   return <div className="workbench">
     <TopBar />
@@ -31,9 +33,8 @@ export function App() {
           </button>)}
         </div>
         <div className="pane-body" id="workspace-view" role="tabpanel" aria-labelledby={tab + "-tab"}>
-          {tab === "trace" ? <InspectorPane /> : <EmptyState variant="desk" title={pending || unread ? "坐席队列与通知" : "暂无待办"}>
-            {pending || unread ? `待处理交接 ${pending} 项，未读通知 ${unread} 条。` : "需要人工接管的会话和买家通知将在这里汇集。"}
-          </EmptyState>}
+          {tab === "trace" && <InspectorPane />}
+          <div hidden={tab !== "desk"}><DeskAndEventsPane /></div>
         </div>
       </section>
     </main>

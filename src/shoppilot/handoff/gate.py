@@ -258,7 +258,7 @@ def apply_human_decision(
     elif body.decision == "reject":
         reply = body.message_to_buyer or body.reason
     else:
-        reply = "人工已同意这笔退款申请。"
+        reply = body.message_to_buyer or "人工已同意这笔退款申请。"
     append_session_message(session, session_id, "human_agent", actor, reply)
     if body.decision == "approve":
         # The mutation commits its receipt, the pending audit and the reply together.

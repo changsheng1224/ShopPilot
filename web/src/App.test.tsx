@@ -36,7 +36,7 @@ it("opens read-only, resets on selection, displays the real session and switches
   const desk = screen.getByRole("tab", { name: /人工坐席/ });
   fireEvent.click(desk);
   expect(desk).toHaveAttribute("aria-selected", "true");
-  expect(within(screen.getByRole("tabpanel")).getByText("坐席队列与通知")).toBeInTheDocument();
+  expect(within(screen.getByRole("tabpanel")).getByRole("region", { name: "人工接管队列" })).toBeInTheDocument();
   fireEvent.keyDown(desk, { key: "Home" });
   expect(screen.getByRole("tab", { name: "架构透视" })).toHaveFocus();
   await act(async () => fireEvent.click(screen.getByRole("button", { name: /重置当前剧本/ })));
