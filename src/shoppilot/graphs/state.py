@@ -2,7 +2,7 @@
 
 import json
 from collections.abc import Mapping, Sequence
-from typing import Annotated, TypedDict
+from typing import Annotated, Literal, TypedDict
 
 from langgraph.channels import UntrackedValue
 from pydantic import BaseModel
@@ -187,17 +187,30 @@ class Visit:
 
     def dispatch(self, calls: Sequence[ToolCallProposal]) -> ToolResult:
         result = self.binder.execute_in_state(self.state, self.context, calls)
+        if (
+            self.draft_only
+            and result.risk_level == "write"
+            and not result.ok
+            and not self.state.get("pending_proposal")
+        ):
+            return self._record_calls(calls, result, stage="prepare")
         return self._record_calls(calls, result)
 
     def check_pending(self, call: ToolCallProposal) -> ToolResult:
         result = self.binder.check_pending(self.state, self.context, call)
-        return result if result.ok else self._record_calls([call], result)
+        return self._record_calls([call], result, stage="prepare")
 
     def reject_unbound_call(self, call: ToolCallProposal) -> None:
         result = self.binder.reject_unbound_call(self.state, self.context, call)
-        self._record_calls([call], result)
+        self._record_calls([call], result, stage="prepare")
 
-    def _record_calls(self, calls: Sequence[ToolCallProposal], result: ToolResult) -> ToolResult:
+    def _record_calls(
+        self,
+        calls: Sequence[ToolCallProposal],
+        result: ToolResult,
+        *,
+        stage: Literal["prepare", "execute"] = "execute",
+    ) -> ToolResult:
         if self.draft_only and result.ok and result.risk_level == "read":
             risk = InputGuard.inspect_external_text(json.dumps(result.facts, ensure_ascii=False))
             if risk == "high" or (risk == "medium" and self.state.get("injection_risk") != "high"):
@@ -210,10 +223,12 @@ class Visit:
                 update={"facts": {k: v for k, v in result.facts.items() if k != "guardrail_event"}}
             )
         if not calls:
-            self.calls.append(ToolCallTrace(args={}, result=result))
+            self.calls.append(ToolCallTrace(stage=stage, args={}, result=result))
         for call in calls:
             self.calls.append(
-                ToolCallTrace(args={} if blocked is not None else call.args, result=result)
+                ToolCallTrace(
+                    stage=stage, args={} if blocked is not None else call.args, result=result
+                )
             )
         return result
 

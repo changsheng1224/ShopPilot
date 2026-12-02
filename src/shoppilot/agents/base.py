@@ -16,7 +16,7 @@ from shoppilot.contracts.guardrail import InjectionRisk, OutputFactContext
 from shoppilot.contracts.multi_agent import SubtaskOutput, SubtaskSlot, SubtaskSpec
 from shoppilot.contracts.multimodal import VisualEvidence
 from shoppilot.contracts.tool_scope import domain_tool_names
-from shoppilot.contracts.tools import ToolResult
+from shoppilot.contracts.tools import RecordedToolCall, ToolResult
 from shoppilot.graphs.after_sales_fsm import run_after_sales_segment
 from shoppilot.graphs.state import AfterSalesState
 from shoppilot.guardrails.domain_facts import domain_output_facts
@@ -44,7 +44,7 @@ class DomainToolRunner:
         self.guard = guard.model_copy(update={"allowed_tools": allowed & guard.allowed_tools})
         self.context = context
         self.slot = slot
-        self.calls: list[ToolResult] = []
+        self.calls: list[RecordedToolCall] = []
         self.remaining = budget
         self.parent_tools = guard.allowed_tools
         self.middleware = ToolGuardrailMiddleware(settings)
@@ -127,9 +127,7 @@ class DomainToolRunner:
             parent_risk=risk,
         )
         trace = FsmTurnTrace.model_validate(next_state["turn_trace"])
-        used = sum(len(node.calls) for node in trace.nodes) + int(
-            bool(next_state.get("pending_proposal"))
-        )
+        used = sum(len(node.calls) for node in trace.nodes)
         self.remaining = max(0, self.remaining - used)
         return next_state, output
 
@@ -199,15 +197,25 @@ class DomainToolRunner:
             guard = guard.model_copy(update={"allowed_tools": frozenset()})
         else:
             self.remaining -= 1
-        blocked = self.middleware.guard_and_log(call.name, call.args, self.context, guard)
+        blocked = self.middleware.guard_and_log(
+            call.name, call.args, self.context, guard, include_decision=True
+        )
         if blocked:
-            self.calls.append(blocked)
-            return blocked
+            self.calls.append(RecordedToolCall(stage="prepare", result=blocked))
+            return blocked.model_copy(
+                update={"facts": {k: v for k, v in blocked.facts.items() if k != "guardrail_event"}}
+            )
         (tool,) = select_tools(allowed_names=(call.name,))
         if tool.risk_level == "write":
+            self.calls.append(
+                RecordedToolCall(
+                    stage="prepare",
+                    result=ToolResult(tool_name=tool.name, risk_level="write", ok=True),
+                )
+            )
             return guard.pending_slot(call.model_dump(mode="json"))
         result = invoke_tool(self.context, call.name, call.args)
-        self.calls.append(result)
+        self.calls.append(RecordedToolCall(stage="execute", result=result))
         if result.ok:
             risk = InputGuard.inspect_external_text(json.dumps(result.facts, ensure_ascii=False))
             self.observe_risk(risk)
@@ -225,14 +233,18 @@ class DomainToolRunner:
         guard = self.guard.framed()
         if tool is None or tool.risk_level != "write":
             guard = guard.model_copy(update={"allowed_tools": frozenset()})
-        blocked = self.middleware.guard_and_log(pending.name, pending.args, self.context, guard)
+        blocked = self.middleware.guard_and_log(
+            pending.name, pending.args, self.context, guard, include_decision=True
+        )
         if blocked:
-            self.calls.append(blocked)
-            return blocked
+            self.calls.append(RecordedToolCall(stage="execute", result=blocked))
+            return blocked.model_copy(
+                update={"facts": {k: v for k, v in blocked.facts.items() if k != "guardrail_event"}}
+            )
         operation = operation_for_call(pending, guard)
         assert operation is not None  # Same server facts just passed the write guard.
         result = invoke_tool(self.context, pending.name, operation.wire)
-        self.calls.append(result)
+        self.calls.append(RecordedToolCall(stage="execute", result=result))
         return result
 
 

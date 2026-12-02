@@ -2,7 +2,7 @@
 
 import json
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime
 from typing import Annotated, NotRequired, TypedDict, cast
 
@@ -34,7 +34,7 @@ from shoppilot.config import Settings
 from shoppilot.contracts.config import PolicyConfig
 from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
 from shoppilot.contracts.fsm import ChatRequest, FsmTurnTrace
-from shoppilot.contracts.guardrail import InjectionRisk
+from shoppilot.contracts.guardrail import GuardrailDecision, InjectionRisk
 from shoppilot.contracts.handoff import (
     HumanDecideRequest,
     HumanDecisionAuditDTO,
@@ -52,7 +52,7 @@ from shoppilot.contracts.multi_agent import (
 from shoppilot.contracts.multimodal import ImageAttachment, VisualEvidence
 from shoppilot.contracts.task_stack import EntityClues, EntryContext, TaskFrame
 from shoppilot.contracts.tool_scope import DOMAIN_ALLOWED_TOOLS
-from shoppilot.contracts.tools import ToolResult
+from shoppilot.contracts.tools import RecordedToolCall, ToolResult
 from shoppilot.db.models import SupportSession
 from shoppilot.events.wakeup import prepare_service_resume, task_facts
 from shoppilot.graphs.checkpointer import session_turn_lock
@@ -75,7 +75,7 @@ from shoppilot.handoff.ownership import (
     resolve_session,
 )
 from shoppilot.handoff.triggers import note_planning_outcome
-from shoppilot.llm.provider import DeferredChatModel
+from shoppilot.llm.provider import ChatModelProtocol, DeferredChatModel
 from shoppilot.multimodal import VisionEvidenceParserProtocol
 from shoppilot.multimodal.parser import validate_image
 from shoppilot.services.queries_orders import get_user
@@ -280,19 +280,53 @@ def _publish(result: SpecialistResult) -> SupervisorState:
 
 def _specialist_trace(state: SupervisorState, output: SubtaskOutput) -> SpecialistTrace:
     key = output.subtask_id
-    calls = tuple(ToolResult.model_validate(r) for r in state["worker_calls"].get(key, []))
+    # Checkpoints written before stage-tagged diagnostics contain bare execution receipts.
+    calls = tuple(
+        RecordedToolCall.model_validate(raw)
+        if "stage" in raw
+        else RecordedToolCall(stage="execute", result=ToolResult.model_validate(raw))
+        for raw in state["worker_calls"].get(key, [])
+    )
+    events = tuple(
+        GuardrailDecision.model_validate(call.result.facts["guardrail_event"])
+        for call in calls
+        if "guardrail_event" in call.result.facts
+    )
     if output.domain == "after_sales":
         slot = SubtaskSlot.model_validate(state["subtask_slots"][key])
         if raw := slot.domain_state.get("turn_trace"):
             fsm = FsmTurnTrace.model_validate(raw)
             if fsm.turn_index == state["turn_index"]:
-                calls = tuple(call.result for node in fsm.nodes for call in node.calls)
+                calls = tuple(call for node in fsm.nodes for call in node.calls)
+                events = tuple(event for node in fsm.nodes for event in node.guardrail_events)
     return SpecialistTrace(
         subtask_id=key,
         domain=output.domain,
         status=output.status,
-        calls=calls,
+        calls=tuple(call.result for call in calls),
+        prepare_call_indices=tuple(i for i, call in enumerate(calls) if call.stage == "prepare"),
+        guardrail_events=events,
         error_code=output.error_code,
+    )
+
+
+def _completed_trace(
+    state: SupervisorState,
+    outputs: Iterable[SubtaskOutput],
+    plan: TaskDispatchPlan | None,
+    decisions: Sequence[GuardrailDecision] = (),
+) -> SupervisorTurnTrace:
+    admitted = SupervisorTurnTrace.model_validate(state["turn_trace"])
+    subtasks = tuple(_specialist_trace(state, output) for output in outputs)
+    return SupervisorTurnTrace(
+        turn_index=state["turn_index"],
+        plan=plan,
+        subtasks=subtasks,
+        guardrail_events=(
+            *admitted.guardrail_events,
+            *(event for subtask in subtasks for event in subtask.guardrail_events),
+            *decisions,
+        ),
     )
 
 
@@ -506,6 +540,7 @@ class Supervisor:
         settings: Settings,
         *,
         vision_parser: VisionEvidenceParserProtocol,
+        reviewer_model: ChatModelProtocol | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         policy: PolicyConfig | None = None,
     ) -> None:
@@ -516,7 +551,7 @@ class Supervisor:
         self.clock = clock
         self.policy = policy
         self.vision = vision_parser
-        self.aggregator = ResponseAggregator(settings, model_for)
+        self.aggregator = ResponseAggregator(settings, model_for, reviewer_model=reviewer_model)
         self.workers: dict[AgentDomain, SpecialistRunner] = {
             "after_sales": AfterSalesAgent(),
             "sales": SalesAgent(),
@@ -781,8 +816,14 @@ class Supervisor:
             session.commit()
 
     def _prepare_handoff(self, state: SupervisorState) -> SupervisorState:
+        # Handoff interrupts before aggregation. Preserve this turn's completed worker evidence.
+        outputs = (SubtaskOutput.model_validate(raw) for raw in state["subtask_outputs"].values())
+        raw_plan = state.get("turn_plan")
+        plan = TaskDispatchPlan.model_validate(raw_plan) if raw_plan else None
+        trace = _completed_trace(state, outputs, plan).model_dump(mode="json")
         with self.sessions() as session:
             update = run_prepare_handoff(session, self.settings, self.models, state, self.clock())
+            update["turn_trace"] = trace
             session.commit()
         return cast(SupervisorState, update)
 
@@ -1228,14 +1269,7 @@ class Supervisor:
                 session_id=state["session_id"],
             )
         stack = _restore_unshown_reconfirm(stack, outputs, sections)
-        trace = SupervisorTurnTrace.model_validate(state["turn_trace"])
-        traces = tuple(_specialist_trace(state, o) for o in outputs)
-        final = SupervisorTurnTrace(
-            turn_index=state["turn_index"],
-            plan=plan,
-            subtasks=traces,
-            guardrail_events=(*trace.guardrail_events, *decisions),
-        )
+        final = _completed_trace(state, outputs, plan, decisions)
         history = list(state.get("messages", []))
         if state["user_message"]:
             history.append({"role": "user", "content": state["user_message"]})

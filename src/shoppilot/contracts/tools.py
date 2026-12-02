@@ -18,3 +18,8 @@ class ToolResult(ReadModel):
     policy_notice: str | None = None
     error_code: ErrorCode | None = None
     detail: str | None = None
+
+
+class RecordedToolCall(ReadModel):
+    stage: Literal["prepare", "execute"]
+    result: ToolResult

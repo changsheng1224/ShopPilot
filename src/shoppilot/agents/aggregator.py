@@ -52,11 +52,20 @@ def section_facts(output: SubtaskOutput, strict: bool) -> OutputFactContext:
 
 
 class ResponseAggregator:
-    def __init__(self, settings: Settings, model_for: ModelFor) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        model_for: ModelFor,
+        *,
+        reviewer_model: ChatModelProtocol | None = None,
+    ) -> None:
         self.model_for = model_for
-        self.guard = OutputComplianceGuard(
-            settings, reviewer=None if settings.llm_guard_model else _RoleReviewer(model_for)
+        reviewer = (
+            _RoleReviewer(lambda _: reviewer_model)
+            if reviewer_model is not None
+            else (None if settings.llm_guard_model else _RoleReviewer(model_for))
         )
+        self.guard = OutputComplianceGuard(settings, reviewer=reviewer)
 
     def render(
         self,

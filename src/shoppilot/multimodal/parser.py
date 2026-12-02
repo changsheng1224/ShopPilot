@@ -90,10 +90,15 @@ def visual_evidence_for_prompt(evidence: VisualEvidence) -> str:
     return wrap_untrusted_text("tool_fact", evidence.model_dump_json(exclude_none=True))
 
 
+def create_vision_model(settings: Settings) -> ChatModelProtocol:
+    name = settings.llm_vision_model or settings.llm_model
+    return create_chat_model(settings.model_copy(update={"llm_model": name}))
+
+
 class ModelVisionEvidenceParser:
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, *, model: ChatModelProtocol | None = None) -> None:
         self.settings = settings
-        self._model: ChatModelProtocol | None = None
+        self._model = model
 
     def parse(self, attachment: ImageAttachment) -> VisualEvidence:
         image = validate_image(attachment, self.settings.vision_max_image_bytes)
@@ -114,9 +119,7 @@ class ModelVisionEvidenceParser:
         )
         try:
             if self._model is None:
-                model_name = self.settings.llm_vision_model or self.settings.llm_model
-                endpoint = self.settings.model_copy(update={"llm_model": model_name})
-                self._model = create_chat_model(endpoint)
+                self._model = create_vision_model(self.settings)
             reply = self._model.invoke([instructions, prompt], response_schema=VisionObservation)
             if reply.tool_calls:
                 return parse_failure(image.attachment_id, image.kind_hint)

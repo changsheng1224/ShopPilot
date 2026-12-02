@@ -18,7 +18,7 @@ from shoppilot.contracts.handoff import HandoffReasonCode, OwnershipState
 from shoppilot.contracts.multimodal import EvidenceKind
 from shoppilot.contracts.policy import ReasonCode
 from shoppilot.contracts.task_stack import EntryContext
-from shoppilot.contracts.tools import ToolResult
+from shoppilot.contracts.tools import RecordedToolCall as RecordedToolCall
 from shoppilot.db.seed_schema import BusinessSeedFile
 from shoppilot.db.snapshot import Snapshot, SnapshotDiff
 from shoppilot.llm.provider import TokenUsage
@@ -169,11 +169,6 @@ class SimulationScenario(ReadModel):
     expected_behavior_assertions: ExpectedBehaviorAssertions
 
 
-class RecordedToolCall(ReadModel):
-    stage: Literal["prepare", "execute"]
-    result: ToolResult
-
-
 class SubtaskEvidence(ReadModel):
     subtask_id: Identifier
     calls: tuple[RecordedToolCall, ...] = ()
@@ -205,6 +200,10 @@ class EvalTrajectory(ReadModel):
     turns: tuple[TurnRecord, ...]
     final_snapshot: Snapshot
     audit_log_ids: tuple[Identifier, ...] = ()
+
+    @property
+    def turn_latencies_ms(self) -> tuple[float, ...]:
+        return tuple(turn.latency_ms for turn in self.turns)
 
 
 class QaRubricScores(ReadModel):
