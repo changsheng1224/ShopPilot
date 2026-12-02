@@ -63,6 +63,11 @@ def test_fsm_settings_from_environment(settings_dir: Path, monkeypatch: pytest.M
         "LLM_API_KEY": "fixture-secret",
         "LLM_MODEL": "demo",
         "LLM_GUARD_MODEL": "review",
+        "EVAL_MAX_TURNS": "8",
+        "EVAL_SIMULATOR_MODEL": "buyer-model",
+        "EVAL_QA_MODEL": "qa-model",
+        "EVAL_INPUT_COST_PER_MILLION_USD": "0",
+        "EVAL_OUTPUT_COST_PER_MILLION_USD": "2.5",
         "GUARDRAIL_MAX_INPUT_CHARS": "900",
         "GUARDRAIL_MAX_ARG_CHARS": "90",
         "GUARDRAIL_MAX_WRITES_PER_SESSION": "2",
@@ -88,6 +93,15 @@ def test_fsm_settings_from_environment(settings_dir: Path, monkeypatch: pytest.M
         0,
     )
     assert config.llm_guard_model == "review"
+    assert (config.eval_max_turns, config.eval_simulator_model, config.eval_qa_model) == (
+        8,
+        "buyer-model",
+        "qa-model",
+    )
+    assert (config.eval_input_cost_per_million_usd, config.eval_output_cost_per_million_usd) == (
+        0.0,
+        2.5,
+    )
 
 
 @pytest.mark.parametrize(
@@ -100,6 +114,10 @@ def test_fsm_settings_from_environment(settings_dir: Path, monkeypatch: pytest.M
         ("max_tool_steps_per_turn", 1.5),
         ("max_tool_steps_per_turn", 0),
         ("fsm_recursion_limit", -1),
+        ("eval_max_turns", 0),
+        ("eval_input_cost_per_million_usd", -0.1),
+        ("eval_output_cost_per_million_usd", float("nan")),
+        ("eval_qa_model", " "),
         ("llm_provider", "fallback"),
         ("llm_guard_model", " "),
         ("guardrail_max_input_chars", 0),

@@ -18,6 +18,7 @@ type Snapshot = dict[str, dict[str, dict[str, JsonValue]]]
 # Conversation and event logs are operational. service_tasks stays in the business snapshot.
 _OPERATIONAL_TABLES = frozenset(
     {
+        "qa_reports",
         "sessions",
         "session_messages",
         "handoff_packages",

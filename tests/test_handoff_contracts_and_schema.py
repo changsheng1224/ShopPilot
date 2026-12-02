@@ -3,7 +3,6 @@
 from datetime import UTC, datetime
 
 import pytest
-from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -23,7 +22,6 @@ from shoppilot.contracts.handoff import HumanDecideRequest
 from shoppilot.db.migrations import migration_config, upgrade_head
 from shoppilot.db.models import (
     AfterSales,
-    Base,
     BusinessEventRecord,
     Order,
     ServiceTask,
@@ -136,7 +134,7 @@ def test_handoff_settings_reject_invalid_bounds_and_hide_tokens() -> None:
     assert "desk-secret" not in repr(settings)
 
 
-def test_revision_0006_matches_metadata_and_downgrades_to_0005(tmp_db_url: str) -> None:
+def test_revision_0006_recreates_handoff_tables_after_downgrade(tmp_db_url: str) -> None:
     upgrade_head(tmp_db_url)
     config = migration_config(tmp_db_url)
     command.downgrade(config, "0005_guardrail_audit_logs")
@@ -149,11 +147,12 @@ def test_revision_0006_matches_metadata_and_downgrades_to_0005(tmp_db_url: str) 
             assert MigrationContext.configure(conn).get_current_revision() == (
                 "0005_guardrail_audit_logs"
             )
-        command.upgrade(config, "head")
+        command.upgrade(config, "0006_handoff_and_service_tasks")
         with engine.connect() as conn:
             context = MigrationContext.configure(conn)
             assert context.get_current_revision() == "0006_handoff_and_service_tasks"
-            assert compare_metadata(context, Base.metadata) == []
+            assert {"sessions", "service_tasks"}.issubset(inspect(conn).get_table_names())
+            assert "qa_reports" not in inspect(conn).get_table_names()
     finally:
         engine.dispose()
 
