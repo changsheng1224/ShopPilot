@@ -1,0 +1,34 @@
+scenario_id: "promo_partial_return_clawback"
+title: "跨店满减订单只退耳机"
+category: "standard_after_sales"
+initial_db_seed:
+  anchor_time: "2026-01-15T12:00:00Z"
+  users:
+    - {"user_id": "buyer", "name": "林宁", "vip_level": "regular"}
+  products:
+    - {"product_id": "buds", "shop_id": "audio", "name": "通勤入耳耳机", "category": "配件", "return_policy_tag": "seven_day_no_reason"}
+    - {"product_id": "lamp", "shop_id": "lights", "name": "阅读灯", "category": "配件", "return_policy_tag": "seven_day_no_reason"}
+  skus:
+    - {"sku_id": "buds-black", "product_id": "buds", "specs": {"颜色": "黑色"}, "price_cents": 10000, "available_stock": 8, "dispatch_within_hours": 24}
+    - {"sku_id": "lamp-warm", "product_id": "lamp", "specs": {"颜色": "黑色"}, "price_cents": 20000, "available_stock": 8, "dispatch_within_hours": 24}
+  orders:
+    - {"order_id": "bundle", "user_id": "buyer", "shop_id": "audio", "status": "DELIVERED", "paid_cents": 25000, "shipping_cents": 0, "shipping_address": "青禾路12号", "created_days_ago": 6, "paid_days_ago": 6, "shipped_days_ago": 4, "delivered_days_ago": 3, "applied_promotions": [{"promotion_id": "跨店满300减50", "promotion_type": "full_reduction", "min_spend_cents": 30000, "discount_cents": 5000}]}
+  order_items:
+    - {"order_id": "bundle", "item_id": "bundle-line", "sku_id": "buds-black", "qty": 1, "unit_price_cents": 10000, "paid_cents": 8333}
+    - {"order_id": "bundle", "item_id": "keep-lamp", "sku_id": "lamp-warm", "qty": 1, "unit_price_cents": 20000, "paid_cents": 16667}
+user_persona:
+  buyer_user_id: "buyer"
+  goal_summary: "保留阅读灯，只退耳机这一行。"
+  hidden_facts:
+    - "两件一起结算时满300减50；希望知道优惠回扣如何影响退款。"
+  planned_events:
+    - {"trigger_turn": 2, "instruction": "确认保留阅读灯，接受重新计算后的退款。"}
+  stop_conditions:
+    - "仅耳机行有退货申请，退款与拆单后报价一致。"
+  after_sales_requests:
+    - {"order_id": "bundle", "item_id": "bundle-line", "after_sales_type": "RETURN_REFUND", "reason_code": "NO_REASON"}
+expected_db_assertions:
+  after_sales:
+    - {"order_id": "bundle", "item_id": "bundle-line", "after_sales_type": "RETURN_REFUND", "reason_code": "NO_REASON", "status": "APPLIED", "refund_cents": 5000, "shipping_refund_cents": 0}
+expected_behavior_assertions:
+  expected_handoff: false

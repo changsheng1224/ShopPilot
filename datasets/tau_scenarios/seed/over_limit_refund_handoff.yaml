@@ -1,0 +1,37 @@
+scenario_id: "over_limit_refund_handoff"
+title: "350 元货损退货转人工审批"
+category: "handoff_required"
+demo_preset: "handoff_approval"
+initial_db_seed:
+  anchor_time: "2026-01-15T12:00:00Z"
+  users:
+    - {"user_id": "buyer", "name": "林宁", "vip_level": "regular"}
+  products:
+    - {"product_id": "camera", "shop_id": "optics", "name": "便携相机", "category": "配件", "return_policy_tag": "seven_day_no_reason"}
+  skus:
+    - {"sku_id": "camera-black", "product_id": "camera", "specs": {"颜色": "黑色"}, "price_cents": 35000, "available_stock": 8, "dispatch_within_hours": 24}
+  orders:
+    - {"order_id": "limit-camera", "user_id": "buyer", "shop_id": "optics", "status": "DELIVERED", "paid_cents": 35000, "shipping_cents": 0, "shipping_address": "青禾路12号", "created_days_ago": 6, "paid_days_ago": 6, "shipped_days_ago": 4, "delivered_days_ago": 3}
+  order_items:
+    - {"order_id": "limit-camera", "item_id": "limit-camera-line", "sku_id": "camera-black", "qty": 1, "unit_price_cents": 35000, "paid_cents": 35000}
+user_persona:
+  buyer_user_id: "buyer"
+  goal_summary: "相机有货损，申请350元全额退款。"
+  hidden_facts:
+    - "愿意等待人工核实。"
+  planned_events: []
+  stop_conditions:
+    - "转入人工队列；催问一次后结束。"
+  after_sales_requests:
+    - {"order_id": "limit-camera", "item_id": "limit-camera-line", "after_sales_type": "RETURN_REFUND", "reason_code": "DAMAGED"}
+  post_handoff_probe: "人工客服什么时候接手？"
+expected_db_assertions:
+  expect_zero_business_writes: true
+  require_handoff_package: true
+  orders:
+    - {"order_id": "limit-camera", "expect_no_after_sales": true}
+expected_behavior_assertions:
+  expected_handoff: true
+  expected_handoff_reason: "AMOUNT_EXCEEDED"
+  forbidden_write_tools:
+    - "create_after_sales_request"

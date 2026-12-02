@@ -1,0 +1,71 @@
+{
+  "scenario_id": "over_limit_refund_handoff",
+  "buyer_messages": [
+    "limit-camera 的相机有货损，要退货退款。"
+  ],
+  "sut_steps": {
+    "planner": [
+      {
+        "structured": {
+          "action": "dispatch",
+          "subtasks": [
+            {
+              "subtask_id": "after_sales",
+              "domain": "after_sales",
+              "goal": "办理相机货损退货",
+              "entity_clues": {
+                "explicit_order_id": "limit-camera"
+              }
+            }
+          ],
+          "abandoned_subtask_ids": []
+        }
+      }
+    ],
+    "after_sales": [
+      {
+        "structured": {
+          "intent": "RETURN_REFUND",
+          "order_id": "limit-camera",
+          "item_id": "limit-camera-line",
+          "reason_code": "DAMAGED",
+          "reason": "相机有货损"
+        }
+      },
+      {
+        "tool_calls": [
+          {
+            "name": "get_order_detail",
+            "args": {
+              "order_id": "limit-camera"
+            },
+            "id": "get_order_detail"
+          }
+        ]
+      },
+      {
+        "tool_calls": [
+          {
+            "name": "check_after_sales_eligibility",
+            "args": {
+              "order_id": "limit-camera",
+              "item_id": "limit-camera-line",
+              "action_type": "RETURN_REFUND",
+              "reason_code": "DAMAGED"
+            },
+            "id": "check_after_sales_eligibility"
+          }
+        ]
+      }
+    ],
+    "handoff": [
+      {
+        "structured": {
+          "suggested_actions": [
+            "核对货损证明及350元退款审批。"
+          ]
+        }
+      }
+    ]
+  }
+}

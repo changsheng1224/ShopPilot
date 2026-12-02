@@ -24,6 +24,7 @@ shoppilot-cli = "shoppilot.cli:main"
 [tool.poetry]
 packages = [
     { include = "shoppilot", from = "src" },
+    { include = "datasets/tau_scenarios/seed", to = "shoppilot" },
     { include = "alembic", to = "shoppilot/db" },
     { include = "seeds/multi_order_cases.yaml", to = "shoppilot" },
     { include = "seeds/multi_agent_cases.yaml", to = "shoppilot" },

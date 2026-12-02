@@ -28,6 +28,7 @@ def test_installed_wheel_runs_bundled_scenarios(tmp_path: Path) -> None:
             "shoppilot/contracts/commerce_rules.yaml",
             "shoppilot/db/alembic/versions/add_guardrail_audit_logs.py",
         }.issubset(archive.namelist())
+        assert not any(name.startswith("datasets/") for name in archive.namelist())
         migration = archive.read(
             "shoppilot/db/alembic/versions/add_handoff_and_service_tasks.py"
         ).decode()
@@ -84,6 +85,21 @@ def test_installed_wheel_runs_bundled_scenarios(tmp_path: Path) -> None:
         "SHOPPILOT_ENV": "test",
         "SHOPPILOT_DB_URL": "sqlite:///installed.db",
     }
+    catalog = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from shoppilot.eval.scenarios import list_seed_scenarios, load_offline_script; "
+            "print(len(list_seed_scenarios()), "
+            "load_offline_script('over_limit_refund_handoff').scenario_id)",
+        ],
+        cwd=tmp_path,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert catalog.stdout.strip() == "18 over_limit_refund_handoff"
     (command,) = installed.rglob("shoppilot-cli.exe" if os.name == "nt" else "shoppilot-cli")
     verify = subprocess.run(
         [str(command), "verify-policies"],

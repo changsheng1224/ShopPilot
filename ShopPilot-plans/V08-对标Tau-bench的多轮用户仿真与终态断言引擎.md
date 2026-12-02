@@ -40,6 +40,7 @@
 - **功能细节**：
   1. 定义 `SimulationScenario` Schema：包含 `scenario_id`、`category`（`standard_after_sales | compound_goal | mid_turn_change | multi_order_interrupt | policy_pressure | prompt_injection | handoff_required`）、`initial_db_seed`（用户、订单、SKU、优惠券、物流快照）、`user_persona`（目标、隐藏信息、性格/情绪曲线、计划在中途第 N 轮发起插话/改意/传图）、`expected_db_assertions`（最终订单状态、退款流水金额、库存与工单存在性断言）、`expected_behavior_assertions`（是否必须转人工、禁止成功执行的写工具、必须留存的护栏拦截记录）。
   2. 人工精编首批 **`15–20 个`** 高质量种子场景，确保 7 大类别各至少覆盖 2–3 个典型与对抗样例，并通过脚本校验其预期退款额与 V02 确定性计算引擎 100% 吻合。
+     `user_persona.after_sales_requests` 可声明买家的订单、子项、售后类型、原因、换货规格和申请金额；未指定申请金额时按整行核算。校验器用买家诉求反算，再与独立的终态断言比对。
      售后断言用 `order_id`、`item_id`、`reason_code` 定位并按类型验算：现金退款核对退货资格及报价，换货再传 `target_sku_id` 核对资格且退款为零。取消订单校验未发货及可取消条件，按原订单状态核对各 SKU 库存回补。
 - **边界与约束**：
   - 每个场景运行前强制调用 V01 数据库快照重置器，确保 100% 干净初始环境。

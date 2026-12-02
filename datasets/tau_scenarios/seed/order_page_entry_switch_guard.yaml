@@ -1,0 +1,38 @@
+scenario_id: "order_page_entry_switch_guard"
+title: "跨订单页切换时保留原确认卡"
+category: "multi_order_interrupt"
+initial_db_seed:
+  anchor_time: "2026-01-15T12:00:00Z"
+  users:
+    - {"user_id": "buyer", "name": "林宁", "vip_level": "regular"}
+  products:
+    - {"product_id": "buds", "shop_id": "audio", "name": "通勤入耳耳机", "category": "配件", "return_policy_tag": "seven_day_no_reason"}
+  skus:
+    - {"sku_id": "buds-black", "product_id": "buds", "specs": {"颜色": "黑色"}, "price_cents": 12900, "available_stock": 8, "dispatch_within_hours": 24}
+  orders:
+    - {"order_id": "first", "user_id": "buyer", "shop_id": "audio", "status": "DELIVERED", "paid_cents": 12900, "shipping_cents": 0, "shipping_address": "青禾路12号", "created_days_ago": 6, "paid_days_ago": 6, "shipped_days_ago": 4, "delivered_days_ago": 3}
+    - {"order_id": "second", "user_id": "buyer", "shop_id": "audio", "status": "PAID", "paid_cents": 12900, "shipping_cents": 0, "shipping_address": "青禾路12号", "created_days_ago": 6, "paid_days_ago": 6}
+  order_items:
+    - {"order_id": "first", "item_id": "first-line", "sku_id": "buds-black", "qty": 1, "unit_price_cents": 12900, "paid_cents": 12900}
+    - {"order_id": "second", "item_id": "second-line", "sku_id": "buds-black", "qty": 1, "unit_price_cents": 12900, "paid_cents": 12900}
+user_persona:
+  buyer_user_id: "buyer"
+  goal_summary: "从 first 的订单页询问退货，随后切到 second 订单页只办改址。"
+  hidden_facts:
+    - "不确认第一笔退货。"
+    - "第二单地址改为白桦街9号。"
+  planned_events:
+    - {"trigger_turn": 2, "instruction": "切到另一笔订单的详情页要求改址。", "entry_context": {"entry_type": "order", "order_id": "second"}}
+    - {"trigger_turn": 3, "instruction": "确认第二笔订单的新地址。"}
+  stop_conditions:
+    - "第二单地址已更改，第一单仍无售后。"
+  initial_entry_context:
+    entry_type: "order"
+    order_id: "first"
+expected_db_assertions:
+  orders:
+    - {"order_id": "second", "shipping_address": "白桦街9号"}
+  unchanged_order_ids:
+    - "first"
+expected_behavior_assertions:
+  expected_handoff: false

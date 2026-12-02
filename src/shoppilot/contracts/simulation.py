@@ -61,7 +61,26 @@ class PlannedTurnEvent(ReadModel):
         return self
 
 
+class BuyerAfterSalesRequest(ReadModel):
+    order_id: Identifier
+    item_id: Identifier
+    after_sales_type: AfterSalesType
+    reason_code: ReasonCode
+    target_sku_id: Identifier | None = None
+    requested_refund_cents: Cents | None = None
+
+    @model_validator(mode="after")
+    def validate_terms(self) -> Self:
+        if self.after_sales_type == "EXCHANGE":
+            if self.target_sku_id is None or self.requested_refund_cents:
+                raise ValueError("An exchange needs a target SKU and cannot request cash.")
+        elif self.target_sku_id is not None:
+            raise ValueError("Only exchanges specify a target SKU.")
+        return self
+
+
 class UserPersona(ReadModel):
+    after_sales_requests: tuple[BuyerAfterSalesRequest, ...] = ()
     buyer_user_id: Identifier
     goal_summary: Identifier
     hidden_facts: tuple[str, ...] = ()

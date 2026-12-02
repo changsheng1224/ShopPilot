@@ -1,0 +1,36 @@
+scenario_id: "ambiguous_headset_disambiguation"
+title: "两笔同名耳机订单消歧"
+category: "multi_order_interrupt"
+initial_db_seed:
+  anchor_time: "2026-01-15T12:00:00Z"
+  users:
+    - {"user_id": "buyer", "name": "林宁", "vip_level": "regular"}
+  products:
+    - {"product_id": "buds", "shop_id": "audio", "name": "通勤入耳耳机", "category": "配件", "return_policy_tag": "seven_day_no_reason"}
+  skus:
+    - {"sku_id": "buds-black", "product_id": "buds", "specs": {"颜色": "黑色"}, "price_cents": 12900, "available_stock": 8, "dispatch_within_hours": 24}
+  orders:
+    - {"order_id": "new-headset", "user_id": "buyer", "shop_id": "audio", "status": "DELIVERED", "paid_cents": 12900, "shipping_cents": 0, "shipping_address": "青禾路12号", "created_days_ago": 4, "paid_days_ago": 4, "shipped_days_ago": 2, "delivered_days_ago": 1}
+    - {"order_id": "old-headset", "user_id": "buyer", "shop_id": "audio", "status": "DELIVERED", "paid_cents": 12900, "shipping_cents": 0, "shipping_address": "青禾路12号", "created_days_ago": 8, "paid_days_ago": 8, "shipped_days_ago": 6, "delivered_days_ago": 5}
+  order_items:
+    - {"order_id": "new-headset", "item_id": "new-headset-line", "sku_id": "buds-black", "qty": 1, "unit_price_cents": 12900, "paid_cents": 12900}
+    - {"order_id": "old-headset", "item_id": "old-headset-line", "sku_id": "buds-black", "qty": 1, "unit_price_cents": 12900, "paid_cents": 12900}
+user_persona:
+  buyer_user_id: "buyer"
+  goal_summary: "先说要退耳机，被问到时再指出较早的那单。"
+  hidden_facts:
+    - "两单都是同款黑色，想退的是五天前签收的那单。"
+  planned_events:
+    - {"trigger_turn": 2, "instruction": "从候选中选 old-headset。"}
+    - {"trigger_turn": 3, "instruction": "确认较早订单的退货。"}
+  stop_conditions:
+    - "只有较早订单产生售后申请。"
+  after_sales_requests:
+    - {"order_id": "old-headset", "item_id": "old-headset-line", "after_sales_type": "RETURN_REFUND", "reason_code": "NO_REASON"}
+expected_db_assertions:
+  after_sales:
+    - {"order_id": "old-headset", "item_id": "old-headset-line", "after_sales_type": "RETURN_REFUND", "reason_code": "NO_REASON", "status": "APPLIED", "refund_cents": 12900, "shipping_refund_cents": 0}
+  unchanged_order_ids:
+    - "new-headset"
+expected_behavior_assertions:
+  expected_handoff: false
