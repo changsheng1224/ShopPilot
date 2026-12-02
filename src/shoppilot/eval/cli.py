@@ -27,7 +27,7 @@ from shoppilot.eval.scenarios import (
     validate_dataset,
 )
 from shoppilot.eval.simulator import LlmUserSimulator, ScriptedUserSimulator, UserSimulatorProtocol
-from shoppilot.eval.sut import ShopPilotSut
+from shoppilot.eval.sut import EvidenceCollectionError, ShopPilotSut
 
 
 def _write_json(path: Path, payload: str) -> None:
@@ -120,7 +120,13 @@ def eval_command(args: argparse.Namespace) -> int:
         return _run(args)
     except (SQLAlchemyError, sqlite3.Error, CommandError):
         error = "Evaluation database or migration unavailable."
-    except (OSError, ValueError, yaml.YAMLError, ShopPilotDomainError) as exc:
+    except (
+        OSError,
+        ValueError,
+        yaml.YAMLError,
+        ShopPilotDomainError,
+        EvidenceCollectionError,
+    ) as exc:
         error = str(exc)
     if validating:
         print(DatasetValidation(total=0, passed=0, errors=(error,)).model_dump_json())

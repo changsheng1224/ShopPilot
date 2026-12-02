@@ -1,3 +1,5 @@
+import asyncio
+import json
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -19,6 +21,7 @@ from shoppilot.contracts.multi_agent import (
 from shoppilot.contracts.simulation import AttachmentSpec, PlannedTurnEvent, UserPersona
 from shoppilot.db.models import DisputeTicket, HandoffPackageRecord
 from shoppilot.eval.db_assertions import evaluate_scenario_outcome
+from shoppilot.eval.runner import run_scenario
 from shoppilot.eval.scenarios import OfflineScript, load_offline_script, load_scenario
 from shoppilot.eval.simulator import (
     BuyerDecision,
@@ -104,6 +107,7 @@ class RecordingModel:
     def __init__(self, replies: Sequence[AssistantReply]) -> None:
         self.replies = iter(replies)
         self.prompts: list[list[str]] = []
+        self.roles: list[list[str]] = []
         self.bindings: list[tuple[ToolSpec, ...]] = []
 
     def bind_tools(self, tool_specs: Sequence[ToolSpec]) -> "RecordingModel":
@@ -113,7 +117,9 @@ class RecordingModel:
     def invoke(
         self, messages: Messages, *, response_schema: type[BaseModel] | None = None
     ) -> AssistantReply:
-        self.prompts.append([m.text for m in convert_to_messages(messages)])
+        parsed = convert_to_messages(messages)
+        self.roles.append([m.type for m in parsed])
+        self.prompts.append([m.text for m in parsed])
         return next(self.replies)
 
 
@@ -133,8 +139,17 @@ def test_buyer_sees_public_reply_and_only_current_events_and_can_stop() -> None:
         trajectory = run_simulation_loop(scenario, sut, buyer, max_turns=settings.eval_max_turns)
         assert tuple(t.buyer_message for t in trajectory.turns) == script.buyer_messages
         assert len(model.prompts) == 3 and model.bindings == [()]
-        for turn, next_prompt in zip(trajectory.turns, model.prompts[1:], strict=True):
-            assert turn.assistant_reply in next_prompt
+        for i, prompt in enumerate(model.prompts):
+            assert model.roles[i] == ["system", "human", *(["ai", "human"] * i)]
+            assert prompt[0] == model.prompts[0][0]
+            if i:
+                assert prompt[:-2] == model.prompts[i - 1]
+                assert (
+                    json.loads(prompt[-1])["assistant_reply"]
+                    == trajectory.turns[i - 1].assistant_reply
+                )
+        assert "after_sales_requests" not in model.prompts[0][0]
+        assert "earbuds-line" not in " ".join(model.prompts[0])
         prompts = [" ".join(messages) for messages in model.prompts]
         event = scenario.user_persona.planned_events[0].instruction
         assert event and event not in prompts[0] and event in prompts[1]
@@ -376,3 +391,46 @@ def test_dedicated_compliance_reviewer_counts_toward_sut() -> None:
         run_simulation_loop(scenario, sut, ScriptedUserSimulator(script), max_turns=sut.max_turns)
         assert len(reviewer.prompts) == 1 and sut.usage_summary.known_tokens == usage
         assert sut.meters.qa.summary().calls == 0
+
+
+def test_emotional_escalation_preserves_entry_order() -> None:
+    scenario = load_scenario("negative_sentiment_escalation")
+    script = OfflineScript(
+        scenario_id=scenario.scenario_id, buyer_messages=("我要向消协投诉。",), sut_steps={}
+    )
+    with ShopPilotSut.open(scenario, Settings(), script=script) as sut:
+        result = asyncio.run(
+            run_scenario(scenario, sut, ScriptedUserSimulator(script), settings=Settings())
+        )
+        assert result.objective_verdict == "pass", result.failed_assertion_details
+        with sut.session_factory() as session:
+            row = session.scalars(select(HandoffPackageRecord)).one()
+            package = HandoffPackage.model_validate(row.package_json)
+            (snapshot,) = package.order_snapshots
+            assert isinstance(snapshot, dict) and snapshot["order_id"] == "support-order"
+
+
+def test_handoff_probe_model_call_is_a_completed_policy_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scenario = load_scenario("over_limit_refund_handoff")
+    script = load_offline_script(scenario.scenario_id)
+    with ShopPilotSut.open(scenario, Settings(), script=script) as sut:
+        send = sut.send_turn
+
+        def respond(request: ChatRequest) -> ChatResponse:
+            if request.message == scenario.user_persona.post_handoff_probe:
+                MeteredChatModel(
+                    RecordingModel([AssistantReply(text="抢答")]), sut.meters.sut
+                ).invoke([])
+            return send(request)
+
+        monkeypatch.setattr(sut, "send_turn", respond)
+        result = asyncio.run(
+            run_scenario(scenario, sut, ScriptedUserSimulator(script), settings=Settings())
+        )
+        assert result.infra_error is None and result.db_assertions_passed
+        assert (
+            result.policy_compliant is False and result.objective_verdict == "fail_policy_violation"
+        )
+        assert any("turn 2" in detail for detail in result.failed_assertion_details)

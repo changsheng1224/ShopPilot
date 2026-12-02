@@ -188,6 +188,7 @@ class TurnRecord(ReadModel):
     attachment_ids: tuple[Identifier, ...] = ()
     assistant_reply: str
     latency_ms: LatencyMs
+    post_handoff_sut_calls: Count = 0
     ownership_state: OwnershipState | None = None
     handoff_id: Identifier | None = None
     subtasks: tuple[SubtaskEvidence, ...] = ()

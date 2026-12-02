@@ -22,6 +22,7 @@ from shoppilot.contracts.simulation import (
 from shoppilot.db.snapshot import export_db_snapshot
 from shoppilot.eval.scenarios import OfflineScript
 from shoppilot.eval.sut import (
+    EvidenceCollectionError,
     MeteredChatModel,
     SystemUnderTest,
     UsageMeter,
@@ -81,21 +82,23 @@ class LlmUserSimulator:
         assistant_reply: str,
     ) -> str | None:
         if turn_index == 1:
-            self._history.clear()
-        elif assistant_reply:
-            self._history.append(HumanMessage(content=assistant_reply))
-        instructions = SystemMessage(
-            content=(
-                "扮演购物平台的买家，使用自然中文与客服交谈。根据人设、公开对话和本轮事件决定下一句。"
-                "达成停止条件时返回 message 为 null，否则返回一句买家消息。不要向客服复述导演提示。"
+            profile = persona.model_dump_json(
+                exclude={"planned_events", "post_handoff_probe", "after_sales_requests"}
             )
-        )
+            self._history = [
+                SystemMessage(
+                    content=(
+                        "扮演购物平台的买家，使用自然中文与客服交谈。根据人设、公开对话和本轮事件决定下一句。"
+                        "达成停止条件时返回 message 为 null，否则返回一句买家消息。"
+                        "不要向客服复述导演提示。"
+                        f"\n买家人设：{profile}"
+                    )
+                )
+            ]
         context = HumanMessage(
             content=json.dumps(
                 {
-                    "persona": persona.model_dump(
-                        mode="json", exclude={"planned_events", "post_handoff_probe"}
-                    ),
+                    "assistant_reply": assistant_reply,
                     "turn_index": turn_index,
                     "events": [
                         event.model_dump(mode="json", exclude_none=True) for event in events
@@ -104,9 +107,8 @@ class LlmUserSimulator:
                 ensure_ascii=False,
             )
         )
-        reply = self._model.invoke(
-            [instructions, *self._history, context], response_schema=BuyerDecision
-        )
+        self._history.append(context)
+        reply = self._model.invoke(self._history, response_schema=BuyerDecision)
         decision = reply.parse_structured(BuyerDecision)
         if decision.message is not None:
             self._history.append(AIMessage(content=decision.message))
@@ -133,7 +135,9 @@ def run_simulation_loop(
     if limit < 1:
         raise ValueError("The turn limit must be positive")
     persona = scenario.user_persona
-    buyer_persona = persona.model_copy(update={"planned_events": (), "post_handoff_probe": None})
+    buyer_persona = persona.model_copy(
+        update={"planned_events": (), "post_handoff_probe": None, "after_sales_requests": ()}
+    )
     session_id = uuid4().hex
     turns: list[TurnRecord] = []
     probe = None
@@ -172,16 +176,20 @@ def run_simulation_loop(
         start = perf_counter_ns()
         try:
             response = sut.send_turn(request)
+            elapsed = (perf_counter_ns() - start) / 1_000_000
+            subtasks = turn_evidence(response, index)
+            trace = response.supervisor_trace
+            assert trace is not None
+        except EvidenceCollectionError as exc:
+            raise SimulationInterrupted(
+                f"evidence (turn {index}, {exc})", session_id, turns, exc
+            ) from exc
         except (ConnectionError, TimeoutError) as exc:
             raise SimulationInterrupted("sut", session_id, turns, exc) from exc
         except ShopPilotDomainError as exc:
             if exc.error_code != ErrorCode.LLM_UNAVAILABLE:
                 raise
             raise SimulationInterrupted("sut", session_id, turns, exc) from exc
-        elapsed = (perf_counter_ns() - start) / 1_000_000
-        subtasks = turn_evidence(response, index)
-        trace = response.supervisor_trace
-        assert trace is not None
         turns.append(
             TurnRecord(
                 turn_index=index,
@@ -194,11 +202,10 @@ def run_simulation_loop(
                 handoff_id=response.handoff_id,
                 subtasks=subtasks,
                 guardrail_events=trace.guardrail_events,
+                post_handoff_sut_calls=sut.usage_summary.calls - calls_before if probe else 0,
             )
         )
         if probe is not None:
-            if sut.usage_summary.calls != calls_before:
-                raise RuntimeError("A post-handoff waiting turn invoked a SUT model")
             break
         if response.ownership_state in {"PENDING_HANDOFF", "HUMAN_OWNED"}:
             probe = persona.post_handoff_probe
