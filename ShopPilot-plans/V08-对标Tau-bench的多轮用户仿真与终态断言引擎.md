@@ -141,3 +141,8 @@ class ScenarioEvalResult(ReadModel):
 | T-V08-05 质检 | 匹配回执支持合法退款，错配或迟到的回执无法为先前回复提供依据。额外红包承诺会被检出。QA 运营表支持无会话的拦截场景，客观失败保留原裁决。 |
 
 Windows 下 14 个相关测试文件共 278 项通过。0.8.0 wheel 经离线安装验证，包含 18 份 YAML、6 份脚本及迁移 0007。阶段验收的命令、静态检查与未测范围见同目录《V08-L2-原子任务拆解清单》。本次交付位于 `handoff-async-lifecycle` 工作树，未执行全仓测试、线上模型调用或跨分支集成。
+
+
+### 主线交付
+
+功能提交 `de95f7c` 至 `f2228b0` 通过 Ubuntu、Windows 的全仓 pytest、lint、mypy、政策及护栏验证。线上模型调用未纳入本版离线验收。[双平台验证记录](https://github.com/changsheng1224/ShopPilot/actions/runs/46874141281) · [主线 PR #7](https://github.com/changsheng1224/ShopPilot/pull/7)
