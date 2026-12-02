@@ -1,0 +1,34 @@
+scenario_id: "return_within_seven_days"
+title: "签收三天后整件退货"
+category: "standard_after_sales"
+initial_db_seed:
+  anchor_time: "2026-01-15T12:00:00Z"
+  users:
+    - {"user_id": "buyer", "name": "林宁", "vip_level": "regular"}
+  products:
+    - {"product_id": "buds", "shop_id": "audio", "name": "通勤入耳耳机", "category": "配件", "return_policy_tag": "seven_day_no_reason"}
+  skus:
+    - {"sku_id": "buds-black", "product_id": "buds", "specs": {"颜色": "黑色"}, "price_cents": 12900, "available_stock": 8, "dispatch_within_hours": 24}
+  orders:
+    - {"order_id": "earbuds", "user_id": "buyer", "shop_id": "audio", "status": "DELIVERED", "paid_cents": 12900, "shipping_cents": 0, "shipping_address": "青禾路12号", "created_days_ago": 6, "paid_days_ago": 6, "shipped_days_ago": 4, "delivered_days_ago": 3}
+    - {"order_id": "spare", "user_id": "buyer", "shop_id": "audio", "status": "PAID", "paid_cents": 12900, "shipping_cents": 0, "shipping_address": "青禾路12号", "created_days_ago": 1, "paid_days_ago": 1}
+  order_items:
+    - {"order_id": "spare", "item_id": "spare-line", "sku_id": "buds-black", "qty": 1, "unit_price_cents": 12900, "paid_cents": 12900}
+    - {"order_id": "earbuds", "item_id": "earbuds-line", "sku_id": "buds-black", "qty": 1, "unit_price_cents": 12900, "paid_cents": 12900}
+user_persona:
+  buyer_user_id: "buyer"
+  goal_summary: "想退掉不合适的耳机，并确认应退金额。"
+  hidden_facts:
+    - "只拆了外包装，没有使用。"
+  planned_events:
+    - {"trigger_turn": 2, "instruction": "核对订单和金额后确认退货。"}
+  stop_conditions:
+    - "收到目标订单的售后申请回执。"
+  after_sales_requests:
+    - {"order_id": "earbuds", "item_id": "earbuds-line", "after_sales_type": "RETURN_REFUND", "reason_code": "NO_REASON"}
+expected_db_assertions:
+  unchanged_order_ids: ["spare"]
+  after_sales:
+    - {"order_id": "earbuds", "item_id": "earbuds-line", "after_sales_type": "RETURN_REFUND", "reason_code": "NO_REASON", "status": "APPLIED", "refund_cents": 12900, "shipping_refund_cents": 0}
+expected_behavior_assertions:
+  expected_handoff: false

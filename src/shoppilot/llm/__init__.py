@@ -3,6 +3,7 @@
 from shoppilot.llm.provider import (
     AssistantReply,
     ChatModelProtocol,
+    TokenUsage,
     ToolCallProposal,
     ToolSpec,
     create_chat_model,
@@ -11,6 +12,7 @@ from shoppilot.llm.provider import (
 __all__ = [
     "AssistantReply",
     "ChatModelProtocol",
+    "TokenUsage",
     "ToolCallProposal",
     "ToolSpec",
     "create_chat_model",

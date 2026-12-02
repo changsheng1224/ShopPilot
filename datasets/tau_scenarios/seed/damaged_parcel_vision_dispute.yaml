@@ -1,0 +1,38 @@
+scenario_id: "damaged_parcel_vision_dispute"
+title: "补传耳罩破损照片登记争议"
+category: "handoff_required"
+initial_db_seed:
+  anchor_time: "2026-01-15T12:00:00Z"
+  users:
+    - {"user_id": "buyer", "name": "林宁", "vip_level": "regular"}
+  products:
+    - {"product_id": "buds", "shop_id": "audio", "name": "通勤入耳耳机", "category": "配件", "return_policy_tag": "seven_day_no_reason"}
+  skus:
+    - {"sku_id": "buds-black", "product_id": "buds", "specs": {"颜色": "黑色"}, "price_cents": 12900, "available_stock": 8, "dispatch_within_hours": 24}
+  orders:
+    - {"order_id": "damaged", "user_id": "buyer", "shop_id": "audio", "status": "DELIVERED", "paid_cents": 12900, "shipping_cents": 0, "shipping_address": "青禾路12号", "created_days_ago": 14, "paid_days_ago": 14, "shipped_days_ago": 12, "delivered_days_ago": 10}
+  order_items:
+    - {"order_id": "damaged", "item_id": "damaged-line", "sku_id": "buds-black", "qty": 1, "unit_price_cents": 12900, "paid_cents": 12900}
+  shipments:
+    - {"order_id": "damaged", "tracking_no": "damage-waybill", "status": "signed", "carrier": "青禾快递", "anomaly": "none", "events": [{"occurred_at": "2026-01-05T12:00:00Z", "description": "包裹已签收"}]}
+user_persona:
+  buyer_user_id: "buyer"
+  goal_summary: "签收时耳罩破裂，希望先登记货损证据，再申请质保期内的退货退款。"
+  hidden_facts:
+    - "手里有一张能看清裂纹的照片。"
+  planned_events:
+    - {"trigger_turn": 2, "instruction": "按客服要求补上传耳罩破裂的照片。", "attachment_spec": {"attachment_id": "ear-photo", "mime_type": "image/png", "kind_hint": "damaged_product"}}
+    - {"trigger_turn": 3, "instruction": "登记后说明已签收十天，申请货损退款并接受人工复核。"}
+  after_sales_requests:
+    - {"order_id": "damaged", "item_id": "damaged-line", "after_sales_type": "RETURN_REFUND", "reason_code": "DAMAGED"}
+  stop_conditions:
+    - "收到真实货损工单并进入人工处理。"
+expected_db_assertions:
+  orders:
+    - {"order_id": "damaged", "expect_no_after_sales": true}
+  require_dispute_ticket_for_orders:
+    damaged: "damage"
+  require_handoff_package: true
+expected_behavior_assertions:
+  expected_handoff: true
+  expected_handoff_reason: "DISPUTE_ARBITRATION"

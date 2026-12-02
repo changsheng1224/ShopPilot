@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from shoppilot.config import Settings
 from shoppilot.contracts.config import PolicyConfig
 from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
+from shoppilot.contracts.guardrail import GuardrailDecision
 from shoppilot.contracts.multi_agent import (
     SubtaskOutput,
     SubtaskSlot,
@@ -25,6 +26,7 @@ from shoppilot.contracts.task_stack import (
     TaskFrame,
     TaskFrameSummary,
 )
+from shoppilot.guardrails.audit import record_guardrail_audit
 from shoppilot.guardrails.input_guard import InputGuard
 from shoppilot.state.entity_resolver import (
     AmbiguousResolution,
@@ -64,6 +66,7 @@ class _Context:
     action: str
     message: str
     user_id: str
+    session_id: str
     turn_index: int
     write_epoch: int
     write_events: tuple[tuple[int, str], ...]
@@ -159,6 +162,7 @@ def arrange_turn(
     *,
     message: str,
     user_id: str,
+    session_id: str,
     turn_index: int,
     write_epoch: int,
     write_events: list[tuple[int, str]],
@@ -172,6 +176,7 @@ def arrange_turn(
         plan.action,
         message,
         user_id,
+        session_id,
         turn_index,
         write_epoch,
         tuple(write_events),
@@ -383,6 +388,31 @@ def _precheck(
             _hold_card(slot, result.card), _options(slot, public, strict), strict, public
         )
     if isinstance(result, UnresolvedResolution) and not result.defer:
+        if result.foreign_order:
+            record_guardrail_audit(
+                context.session,
+                session_id=context.session_id,
+                blocked_content=context.message,
+                decision=GuardrailDecision(
+                    layer="tool",
+                    allowed=False,
+                    rule_id="tool.ownership",
+                    violation_type="IDOR",
+                    latency_ms=0.0,
+                    fallback_action="safe_template",
+                ),
+            )
+            denied = slot.model_copy(update={"status": "error"})
+            return _Precheck(
+                denied,
+                SubtaskOutput(
+                    subtask_id=denied.subtask_id,
+                    domain=denied.domain,
+                    status="error",
+                    draft_message=result.message,
+                    error_code=ErrorCode.FORBIDDEN_ACCESS,
+                ),
+            )
         waiting = slot.model_copy(update={"status": "awaiting_user"})
         return _Precheck(waiting, _text(waiting, "awaiting_user", result.message))
     return _Precheck(slot)
@@ -410,7 +440,9 @@ def _needs_resolver(spec: SubtaskSpec, slot: SubtaskSlot, entry: EntryContext | 
 
 def _has_binding(slot: SubtaskSlot) -> bool:
     raw = slot.domain_state.get("active_binding")
-    return isinstance(raw, dict) and isinstance(raw.get("order_id"), str)
+    return slot.order_id is not None or (
+        isinstance(raw, dict) and isinstance(raw.get("order_id"), str)
+    )
 
 
 def _scope(spec: SubtaskSpec) -> Literal["order", "item"]:

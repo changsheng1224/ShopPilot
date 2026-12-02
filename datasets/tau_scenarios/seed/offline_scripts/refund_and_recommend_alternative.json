@@ -1,0 +1,147 @@
+{
+  "scenario_id": "refund_and_recommend_alternative",
+  "buyer_messages": [
+    "earbuds 的耳机左耳无声，请退掉。这家店有没有白色通勤款？我选白色，给我配单。",
+    "确认退款。"
+  ],
+  "sut_steps": {
+    "planner": [
+      {
+        "structured": {
+          "action": "dispatch",
+          "subtasks": [
+            {
+              "subtask_id": "refund",
+              "domain": "after_sales",
+              "goal": "办理耳机退货",
+              "entity_clues": {
+                "explicit_order_id": "earbuds"
+              }
+            },
+            {
+              "subtask_id": "sales",
+              "domain": "sales",
+              "goal": "为选定的白色耳机制成配单"
+            }
+          ],
+          "abandoned_subtask_ids": []
+        }
+      },
+      {
+        "structured": {
+          "action": "continue",
+          "subtasks": [
+            {
+              "subtask_id": "refund",
+              "domain": "after_sales",
+              "goal": "办理耳机退货",
+              "entity_clues": {
+                "explicit_order_id": "earbuds"
+              }
+            }
+          ],
+          "abandoned_subtask_ids": []
+        }
+      }
+    ],
+    "after_sales": [
+      {
+        "structured": {
+          "intent": "RETURN_REFUND",
+          "order_id": "earbuds",
+          "item_id": "earbuds-line",
+          "reason_code": "QUALITY_DEFECT",
+          "reason": "左耳无声"
+        }
+      },
+      {
+        "tool_calls": [
+          {
+            "name": "get_order_detail",
+            "args": {
+              "order_id": "earbuds"
+            },
+            "id": "get_order_detail"
+          }
+        ]
+      },
+      {
+        "tool_calls": [
+          {
+            "name": "check_after_sales_eligibility",
+            "args": {
+              "order_id": "earbuds",
+              "item_id": "earbuds-line",
+              "action_type": "RETURN_REFUND",
+              "reason_code": "QUALITY_DEFECT"
+            },
+            "id": "check_after_sales_eligibility"
+          }
+        ]
+      },
+      {
+        "tool_calls": [
+          {
+            "name": "calculate_refund_quote",
+            "args": {
+              "order_id": "earbuds",
+              "item_ids": [
+                "earbuds-line"
+              ],
+              "reason_code": "QUALITY_DEFECT"
+            },
+            "id": "calculate_refund_quote"
+          }
+        ]
+      },
+      {
+        "structured": {
+          "action": "confirm"
+        }
+      },
+      {
+        "tool_calls": [
+          {
+            "name": "create_after_sales_request",
+            "args": {
+              "order_id": "earbuds",
+              "item_id": "earbuds-line",
+              "reason_code": "QUALITY_DEFECT",
+              "reason": "左耳无声",
+              "after_sales_type": "RETURN_REFUND",
+              "refund_cents": 12900,
+              "shipping_refund_cents": 0
+            },
+            "id": "create_after_sales_request"
+          }
+        ]
+      }
+    ],
+    "sales": [
+      {
+        "structured": {
+          "action": "checkout",
+          "preferences": "白色通勤耳机",
+          "budget_cents": 15000
+        }
+      },
+      {
+        "tool_calls": [
+          {
+            "name": "prepare_checkout_draft",
+            "args": {
+              "user_id": "buyer",
+              "items": [
+                {
+                  "sku_id": "buds-white",
+                  "qty": 1
+                }
+              ]
+            },
+            "id": "prepare_checkout_draft"
+          }
+        ]
+      }
+    ]
+  }
+}

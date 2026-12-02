@@ -1,5 +1,6 @@
 """Human desk queue, claim, reply and decision. Claim does not take the chat turn lock."""
 
+import hmac
 from typing import cast
 
 from fastapi import APIRouter, Request
@@ -12,6 +13,7 @@ from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
 from shoppilot.contracts.events import TaskNotificationDTO
 from shoppilot.contracts.handoff import (
     ClaimSessionRequest,
+    DeskQueueItem,
     HandoffPackage,
     HandoffReasonCode,
     HumanDecideRequest,
@@ -34,14 +36,6 @@ from shoppilot.handoff.ownership import append_session_message, claim_session
 router = APIRouter()
 
 
-class DeskQueueEntry(SessionOwnershipDTO):
-    """One waiting or owned session, with the package, transcript and unread desk notes."""
-
-    handoff: HandoffPackage | None = None
-    messages: tuple[SessionMessageDTO, ...] = ()
-    unread_notifications: tuple[TaskNotificationDTO, ...] = ()
-
-
 class DeskDecisionResponse(HumanDecisionAuditDTO):
     reply: str
     ownership_state: OwnershipState
@@ -52,7 +46,12 @@ def desk_call_allowed(settings: Settings, header: str | None) -> bool:
     token = settings.desk_api_token
     configured = token is not None and bool(token.get_secret_value())
     if settings.env == "prod" or configured:
-        return bool(configured and token is not None and header == token.get_secret_value())
+        return bool(
+            configured
+            and token is not None
+            and header is not None
+            and hmac.compare_digest(header.encode(), token.get_secret_value().encode())
+        )
     return settings.env in {"local", "test", "eval"}
 
 
@@ -61,15 +60,19 @@ def desk_call_allowed(settings: Settings, header: str | None) -> bool:
     response_model_exclude_none=True,
     responses={403: {"model": ApiErrorResponse}},
 )
-def queue(request: Request) -> list[DeskQueueEntry]:
+def queue(request: Request) -> list[DeskQueueItem]:
     _authorize(request)
     with _open(request) as session:
-        rows = session.scalars(
-            select(SupportSession)
-            .where(SupportSession.ownership_state.in_(("PENDING_HANDOFF", "HUMAN_OWNED")))
-            .order_by(SupportSession.updated_at.desc(), SupportSession.session_id)
-        ).all()
-        return [_entry(session, row) for row in rows]
+        return list_desk_queue(session)
+
+
+def list_desk_queue(session: Session) -> list[DeskQueueItem]:
+    rows = session.scalars(
+        select(SupportSession)
+        .where(SupportSession.ownership_state.in_(("PENDING_HANDOFF", "HUMAN_OWNED")))
+        .order_by(SupportSession.updated_at.desc(), SupportSession.session_id)
+    )
+    return [_entry(session, row) for row in rows]
 
 
 @router.post(
@@ -147,7 +150,7 @@ def _assigned(session: Session, session_id: str, human_agent_id: str) -> Support
     return row
 
 
-def _entry(session: Session, row: SupportSession) -> DeskQueueEntry:
+def _entry(session: Session, row: SupportSession) -> DeskQueueItem:
     package = session.scalar(
         select(HandoffPackageRecord)
         .where(HandoffPackageRecord.session_id == row.session_id)
@@ -167,7 +170,7 @@ def _entry(session: Session, row: SupportSession) -> DeskQueueEntry:
         )
     ).all()
     reason = row.handoff_reason_code
-    return DeskQueueEntry(
+    return DeskQueueItem(
         session_id=row.session_id,
         user_id=row.user_id,
         ownership_state=cast(OwnershipState, row.ownership_state),

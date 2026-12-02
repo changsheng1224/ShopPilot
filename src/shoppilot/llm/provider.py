@@ -17,6 +17,7 @@ from pydantic import BaseModel, JsonValue, ValidationError
 
 from shoppilot.config import Settings
 from shoppilot.contracts.common import Identifier, ReadModel
+from shoppilot.contracts.dto import Count
 from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
 
 
@@ -32,9 +33,30 @@ class ToolCallProposal(ReadModel):
     id: Identifier
 
 
+class TokenUsage(ReadModel):
+    input_tokens: Count
+    output_tokens: Count
+
+
+def _token_usage(answer: AIMessage) -> TokenUsage | None:
+    counts = answer.usage_metadata
+    if not isinstance(counts, dict):
+        return None
+    try:
+        return TokenUsage.model_validate(
+            {
+                "input_tokens": counts.get("input_tokens"),
+                "output_tokens": counts.get("output_tokens"),
+            }
+        )
+    except ValidationError:
+        return None
+
+
 class AssistantReply(ReadModel):
     text: str
     tool_calls: tuple[ToolCallProposal, ...] = ()
+    usage: TokenUsage | None = None
 
     def parse_structured[T: BaseModel](self, schema: type[T]) -> T:
         if self.tool_calls:
@@ -128,7 +150,9 @@ class _OpenAIChatModel:
             raise ShopPilotDomainError(
                 ErrorCode.LLM_UNAVAILABLE, "Invalid tool proposal."
             ) from None
-        return AssistantReply(text=str(answer.text), tool_calls=proposals)
+        return AssistantReply(
+            text=str(answer.text), tool_calls=proposals, usage=_token_usage(answer)
+        )
 
 
 def create_chat_model(settings: Settings) -> ChatModelProtocol:

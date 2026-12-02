@@ -1,7 +1,9 @@
 import json
 import os
+import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -28,6 +30,22 @@ def test_installed_wheel_runs_bundled_scenarios(tmp_path: Path) -> None:
             "shoppilot/contracts/commerce_rules.yaml",
             "shoppilot/db/alembic/versions/add_guardrail_audit_logs.py",
         }.issubset(archive.namelist())
+        assert not any(name.startswith("datasets/") for name in archive.namelist())
+        seed_root = Path("datasets/tau_scenarios/seed")
+        bundled = {
+            f"shoppilot/{path.relative_to(project).as_posix()}"
+            for pattern in ("*.yaml", "offline_scripts/*.json")
+            for path in (project / seed_root).glob(pattern)
+        }
+        assert len([p for p in bundled if p.endswith(".yaml")]) == 18
+        assert len([p for p in bundled if p.endswith(".json")]) == 6
+        assert {
+            name
+            for name in archive.namelist()
+            if name.startswith(f"shoppilot/{seed_root.as_posix()}/")
+            and name.endswith((".yaml", ".json"))
+        } == bundled
+        assert "shoppilot/db/alembic/versions/add_qa_reports.py" in archive.namelist()
         migration = archive.read(
             "shoppilot/db/alembic/versions/add_handoff_and_service_tasks.py"
         ).decode()
@@ -84,6 +102,21 @@ def test_installed_wheel_runs_bundled_scenarios(tmp_path: Path) -> None:
         "SHOPPILOT_ENV": "test",
         "SHOPPILOT_DB_URL": "sqlite:///installed.db",
     }
+    catalog = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from shoppilot.eval.scenarios import list_seed_scenarios, load_offline_script; "
+            "print(len(list_seed_scenarios()), "
+            "load_offline_script('over_limit_refund_handoff').scenario_id)",
+        ],
+        cwd=tmp_path,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert catalog.stdout.strip() == "18 over_limit_refund_handoff"
     (command,) = installed.rglob("shoppilot-cli.exe" if os.name == "nt" else "shoppilot-cli")
     verify = subprocess.run(
         [str(command), "verify-policies"],
@@ -99,6 +132,19 @@ def test_installed_wheel_runs_bundled_scenarios(tmp_path: Path) -> None:
         for entry in installed.rglob("shoppilot.exe" if os.name == "nt" else "shoppilot")
         if entry.is_file()
     )
+    validated = subprocess.run(
+        [str(chat), "eval", "validate"],
+        cwd=tmp_path,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert json.loads(validated.stdout) == {"total": 18, "passed": 18, "errors": []}
+    with closing(sqlite3.connect(tmp_path / "installed.db")) as database:
+        assert database.execute("SELECT version_num FROM alembic_version").fetchone() == (
+            "0007_eval_qa_reports",
+        )
     for entry in (command, chat):
         check = subprocess.run(
             [str(entry), "verify-guardrails"],
@@ -174,7 +220,7 @@ def test_installed_wheel_runs_bundled_scenarios(tmp_path: Path) -> None:
             "from fastapi.testclient import TestClient\n"
             "from shoppilot.api.app import create_app\n"
             "with TestClient(create_app()) as client:\n"
-            "    assert client.get('/openapi.json').json()['info']['version'] == '0.7.0'\n"
+            "    assert client.get('/openapi.json').json()['info']['version'] == '0.8.0'\n"
             "    result = client.post('/api/debug/reset-seed', "
             "json={'seed_file':'policy_pricing_cases.yaml'})\n"
             "    result.raise_for_status()\n"

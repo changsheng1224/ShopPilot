@@ -3,6 +3,7 @@
 from shoppilot.db.base import Base
 
 from .catalog import Coupon, Product, Sku, UserCoupon
+from .eval import QaReport
 from .fulfillment import AfterSales, DisputeTicket, Shipment
 from .guardrail import GuardrailAuditLog
 from .handoff import HandoffPackageRecord, HumanDecisionAudit, SessionMessage, SupportSession
@@ -24,6 +25,7 @@ __all__ = [
     "Order",
     "OrderItem",
     "Product",
+    "QaReport",
     "ServiceTask",
     "SessionMessage",
     "Shipment",

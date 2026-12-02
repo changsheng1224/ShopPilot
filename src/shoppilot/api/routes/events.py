@@ -1,5 +1,6 @@
 """Idempotent business events and the buyer's progress notifications."""
 
+import hmac
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Request
@@ -24,7 +25,12 @@ def event_call_allowed(settings: Settings, header: str | None) -> bool:
     token = settings.events_api_token
     configured = token is not None and bool(token.get_secret_value())
     if settings.env == "prod" or configured:
-        return bool(configured and token is not None and header == token.get_secret_value())
+        return bool(
+            configured
+            and token is not None
+            and header is not None
+            and hmac.compare_digest(header.encode(), token.get_secret_value().encode())
+        )
     return settings.env in {"local", "test", "eval"}
 
 
@@ -42,9 +48,10 @@ def publish_event(body: BusinessEventRequest, request: Request) -> BusinessEvent
 @router.get(
     "/api/events/notifications/{user_id}",
     response_model_exclude_none=True,
-    responses={422: {"model": ApiErrorResponse}},
+    responses={status: {"model": ApiErrorResponse} for status in (403, 422)},
 )
 def notifications(user_id: str, request: Request) -> list[TaskNotificationDTO]:
+    _authorize(request)
     with _open(request) as session:
         return [
             TaskNotificationDTO.model_validate(row)

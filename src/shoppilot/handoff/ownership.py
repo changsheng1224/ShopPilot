@@ -110,7 +110,12 @@ def release_to_ai(session: Session, session_id: str, human_agent_id: str) -> Sup
     )
     if version is None:
         raise ShopPilotDomainError(ErrorCode.VERSION_CONFLICT, "The stored version has changed.")
-    return _required(session, session_id)
+    released = _required(session, session_id)
+    released.consecutive_clarify_count = 0
+    released.sentiment_escalation_turns = 0
+    released.handoff_reason_code = None
+    session.flush()
+    return released
 
 
 def resolve_session(

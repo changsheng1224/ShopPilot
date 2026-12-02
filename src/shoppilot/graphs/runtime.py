@@ -51,7 +51,11 @@ def _display_state(slots: list[SubtaskSlot], trace: SupervisorTurnTrace) -> FsmS
 
 def project_chat(state: SupervisorState, debug: bool) -> ChatResponse:
     supervisor_trace = SupervisorTurnTrace.model_validate(state["turn_trace"])
-    current = [item.subtask_id for item in supervisor_trace.subtasks]
+    current = (
+        []
+        if state.get("handoff_prepared")
+        else [item.subtask_id for item in supervisor_trace.subtasks]
+    )
     slots = [SubtaskSlot.model_validate(s) for s in state.get("subtask_slots", {}).values()]
     by_id = {s.subtask_id: s for s in slots}
     stack = _task_stack(state)
@@ -186,6 +190,7 @@ class ChatService:
         policy: PolicyConfig | None = None,
         clock: Callable[[], datetime] = utc_now,
         vision_parser: VisionEvidenceParserProtocol | None = None,
+        reviewer_model: ChatModelProtocol | None = None,
     ) -> None:
         self.supervisor = Supervisor(
             session_factory,
@@ -194,11 +199,22 @@ class ChatService:
             settings,
             clock=clock,
             policy=policy,
+            reviewer_model=reviewer_model,
             vision_parser=vision_parser or create_vision_evidence_parser(settings),
         )
 
-    def chat(self, request: ChatRequest, *, debug_fsm: bool = False) -> ChatResponse:
-        return project_chat(self.supervisor.turn(request), debug_fsm)
+    def chat(
+        self,
+        request: ChatRequest,
+        *,
+        debug_fsm: bool = False,
+        observe: Callable[[SupervisorState], None] | None = None,
+    ) -> ChatResponse:
+        state = self.supervisor.turn(request)
+        response = project_chat(state, debug_fsm)
+        if observe is not None:
+            observe(state)
+        return response
 
     def resume_from_human(
         self, session_id: str, body: HumanDecideRequest

@@ -133,6 +133,8 @@ class SpecialistTrace(ReadModel):
     domain: AgentDomain
     status: SubtaskStatus
     calls: tuple[ToolResult, ...] = ()
+    prepare_call_indices: tuple[int, ...] = ()
+    guardrail_events: tuple[GuardrailDecision, ...] = ()
     error_code: ErrorCode | None = None
 
 

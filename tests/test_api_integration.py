@@ -35,7 +35,7 @@ def test_seed_query_and_snapshot_through_http(client: TestClient) -> None:
     assert health.json() == {
         "status": "ok",
         "db_connected": True,
-        "schema_version": "0006_handoff_and_service_tasks",
+        "schema_version": "0007_eval_qa_reports",
     }
     reset = client.post(RESET, json=SEED)
     assert reset.status_code == 200
@@ -202,7 +202,15 @@ def test_sensitive_domain_errors_are_sanitized(
 def test_openapi_documents_routes_and_actual_error_models(client: TestClient) -> None:
     doc = client.get("/openapi.json").json()
     paths = doc["paths"]
-    assert {path for path, spec in paths.items() if "post" in spec} == {RESET, "/api/chat"}
+    assert {path for path, spec in paths.items() if "post" in spec} == {
+        RESET,
+        "/api/chat",
+        "/api/chat/{session_id}/close",
+        "/api/desk/{session_id}/claim",
+        "/api/desk/{session_id}/reply",
+        "/api/desk/{session_id}/decide",
+        "/api/events/business",
+    }
     assert paths["/health"]["get"]["responses"]["503"]["content"]["application/json"]["schema"][
         "$ref"
     ].endswith("/HealthStatus")

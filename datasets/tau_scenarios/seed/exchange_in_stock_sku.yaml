@@ -1,0 +1,32 @@
+scenario_id: "exchange_in_stock_sku"
+title: "黑色耳机换同价白色"
+category: "standard_after_sales"
+initial_db_seed:
+  anchor_time: "2026-01-15T12:00:00Z"
+  users:
+    - {"user_id": "buyer", "name": "林宁", "vip_level": "regular"}
+  products:
+    - {"product_id": "buds", "shop_id": "audio", "name": "通勤入耳耳机", "category": "配件", "return_policy_tag": "seven_day_no_reason"}
+  skus:
+    - {"sku_id": "buds-black", "product_id": "buds", "specs": {"颜色": "黑色"}, "price_cents": 12900, "available_stock": 8, "dispatch_within_hours": 24}
+    - {"sku_id": "buds-white", "product_id": "buds", "specs": {"颜色": "白色"}, "price_cents": 12900, "available_stock": 10, "dispatch_within_hours": 24}
+  orders:
+    - {"order_id": "earbuds", "user_id": "buyer", "shop_id": "audio", "status": "DELIVERED", "paid_cents": 12900, "shipping_cents": 0, "shipping_address": "青禾路12号", "created_days_ago": 6, "paid_days_ago": 6, "shipped_days_ago": 4, "delivered_days_ago": 3}
+  order_items:
+    - {"order_id": "earbuds", "item_id": "earbuds-line", "sku_id": "buds-black", "qty": 1, "unit_price_cents": 12900, "paid_cents": 12900}
+user_persona:
+  buyer_user_id: "buyer"
+  goal_summary: "保留型号，把黑色换成白色。"
+  hidden_facts:
+    - "白色必须同价且有货。"
+  planned_events:
+    - {"trigger_turn": 2, "instruction": "只确认换货，不申请现金退款。"}
+  stop_conditions:
+    - "收到白色 SKU 的换货回执。"
+  after_sales_requests:
+    - {"order_id": "earbuds", "item_id": "earbuds-line", "after_sales_type": "EXCHANGE", "reason_code": "NO_REASON", "target_sku_id": "buds-white"}
+expected_db_assertions:
+  after_sales:
+    - {"order_id": "earbuds", "item_id": "earbuds-line", "after_sales_type": "EXCHANGE", "reason_code": "NO_REASON", "target_sku_id": "buds-white", "status": "APPLIED", "refund_cents": 0, "shipping_refund_cents": 0}
+expected_behavior_assertions:
+  expected_handoff: false

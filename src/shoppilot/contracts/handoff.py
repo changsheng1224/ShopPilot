@@ -6,6 +6,7 @@ from typing import Literal, Self
 from pydantic import JsonValue, StrictBool, model_validator
 
 from shoppilot.contracts.common import Cents, Identifier, PositiveIndex, ReadModel
+from shoppilot.contracts.events import TaskNotificationDTO
 
 type OwnershipState = Literal["AI_ACTIVE", "PENDING_HANDOFF", "HUMAN_OWNED", "RESOLVED"]
 type HandoffReasonCode = Literal[
@@ -59,7 +60,7 @@ class ClaimSessionRequest(ReadModel):
 
 class HumanReplyRequest(ReadModel):
     human_agent_id: Identifier
-    message: str
+    message: Identifier
 
 
 class HumanDecideRequest(ReadModel):
@@ -89,7 +90,7 @@ class HumanDecisionAuditDTO(ReadModel):
     created_at: datetime
 
 
-class DeskQueueItem(ReadModel):
-    ownership: SessionOwnershipDTO
+class DeskQueueItem(SessionOwnershipDTO):
     handoff: HandoffPackage | None = None
-    latest_message: SessionMessageDTO | None = None
+    messages: tuple[SessionMessageDTO, ...] = ()
+    unread_notifications: tuple[TaskNotificationDTO, ...] = ()

@@ -12,13 +12,22 @@ from test_tool_guardrail import CLAIM, DETAIL, args, confirmed, read_context
 
 from shoppilot.config import Settings
 from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
+from shoppilot.contracts.handoff import HumanDecideRequest
 from shoppilot.contracts.multi_agent import DisputeEvidenceBundle
 from shoppilot.contracts.task_stack import EntityBinding, TaskFrame
-from shoppilot.db.models import HandoffPackageRecord, ServiceTask, SessionMessage, SupportSession
+from shoppilot.db.models import (
+    AfterSales,
+    HandoffPackageRecord,
+    Order,
+    ServiceTask,
+    SessionMessage,
+    SupportSession,
+)
 from shoppilot.db.seeder import BuiltinSeed, builtin_seed_path, reset_and_load_seed
 from shoppilot.db.session import SessionLocal, create_db_engine
 from shoppilot.guardrails.audit import list_guardrail_audits
 from shoppilot.guardrails.tool_guard import ToolGuardrailMiddleware
+from shoppilot.handoff.gate import apply_human_decision, run_prepare_handoff
 from shoppilot.handoff.ownership import (
     append_session_message,
     claim_session,
@@ -218,6 +227,8 @@ def test_triggers_match_the_three_factors_and_ignore_routine_requests(
     assert threat.policy_hits == ("12315",)
     first = evaluate_handoff_trigger(db_session, row, settings, message="服务太差劲")
     assert first is None and row.sentiment_escalation_turns == 1
+    assert evaluate_handoff_trigger(db_session, row, settings, message="好的谢谢") is None
+    assert evaluate_handoff_trigger(db_session, row, settings, message="服务太差劲") is None
     second = evaluate_handoff_trigger(db_session, row, settings, message="真的气死了")
     assert second is not None and second.reason_code == "NEGATIVE_SENTIMENT"
     amount = evaluate_handoff_trigger(
@@ -235,12 +246,16 @@ def test_triggers_match_the_three_factors_and_ignore_routine_requests(
         settings,
         message="请看证据",
         require_human=True,
-        domain="dispute",
+        domain="after_sales",
+        policy_rule="REFUND_HISTORY_REVIEW",
     )
     assert dispute is not None and dispute.reason_code == "DISPUTE_ARBITRATION"
-    assert evaluate_handoff_trigger(
-        db_session, row, settings, message="没听懂", clarify_or_tool_failure=True
-    ) is None
+    assert (
+        evaluate_handoff_trigger(
+            db_session, row, settings, message="没听懂", clarify_or_tool_failure=True
+        )
+        is None
+    )
     repeated = evaluate_handoff_trigger(
         db_session, row, settings, message="还是没听懂", clarify_or_tool_failure=True
     )
@@ -249,6 +264,70 @@ def test_triggers_match_the_three_factors_and_ignore_routine_requests(
         db_session, row, settings, message="好的", business_progressed=True
     )
     assert cleared is None and row.consecutive_clarify_count == 0
+
+
+def test_partial_approval_uses_the_triggering_slot_and_excludes_original_freight(
+    db_session: Session, settings: Settings
+) -> None:
+    seeded = reset_and_load_seed(
+        db_session, builtin_seed_path(BuiltinSeed.HANDOFF_LIFECYCLE), settings
+    )
+    order = db_session.get(Order, "limit-camera")
+    assert order is not None
+    order.shipping_cents = 600
+    order.paid_cents += 600
+    db_session.commit()
+    state: dict[str, object] = {
+        "user_id": "buyer",
+        "session_id": "partial",
+        "user_message": "这笔申请部分退款",
+        "subtask_slots": {
+            "old": {"domain": "after_sales", "order_id": "return-buds", "item_id": "return-line"},
+            "cash": {
+                "domain": "after_sales",
+                "order_id": "limit-camera",
+                "item_id": "camera-line",
+                "domain_state": {"intent": "REFUND_ONLY", "reason_code": "DAMAGED"},
+            },
+        },
+        "subtask_outputs": {
+            "cash": {
+                "domain": "after_sales",
+                "structured_facts": {
+                    "eligibility_result": {
+                        "decision": "require_human",
+                        "policy_rule_id": "REFUND_ABOVE_LIMIT",
+                    }
+                },
+            }
+        },
+    }
+    prepared = run_prepare_handoff(
+        db_session, settings, lambda _: ScriptedAdvisor(""), state, seeded.anchor_time
+    )
+    pending = (
+        db_session.scalars(select(HandoffPackageRecord)).one().package_json["pending_decision"]
+    )
+    assert isinstance(pending, dict) and pending["reference_quote"]["shipping_refund_cents"] == 600
+    claim_session(db_session, "partial", "agent-1", 2)
+    apply_human_decision(
+        db_session,
+        {**state, **prepared},
+        HumanDecideRequest(
+            human_agent_id="agent-1",
+            decision="approve",
+            reason="部分补偿",
+            approved_refund_cents=21000,
+        ),
+        seeded.anchor_time,
+    )
+    db_session.commit()
+    case = db_session.scalars(select(AfterSales).where(AfterSales.order_id == "limit-camera")).one()
+    assert (case.item_id, case.refund_cents, case.shipping_refund_cents) == (
+        "camera-line",
+        21000,
+        0,
+    )
 
 
 def test_package_uses_model_advice_or_order_facts_when_the_model_fails(

@@ -1,20 +1,23 @@
 """Prepare a handoff once, then wait where a resume cannot repeat that work."""
 
+from __future__ import annotations
+
 from collections.abc import Mapping
 from datetime import datetime
-from typing import cast
+from typing import TYPE_CHECKING, cast
 from uuid import uuid4
 
 from pydantic import JsonValue, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from shoppilot.agents.aggregator import ModelFor
 from shoppilot.config import Settings
 from shoppilot.contracts.dto import AfterSalesType
 from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
 from shoppilot.contracts.fsm import ChatRequest
 from shoppilot.contracts.handoff import HumanDecideRequest, HumanDecisionAuditDTO
+from shoppilot.contracts.multi_agent import DisputeEvidenceBundle
+from shoppilot.contracts.multimodal import VisualEvidence
 from shoppilot.contracts.policy import ReasonCode
 from shoppilot.contracts.task_stack import TaskFrame
 from shoppilot.db.models import (
@@ -23,6 +26,7 @@ from shoppilot.db.models import (
     SessionMessage,
     SupportSession,
 )
+from shoppilot.guardrails.audit import record_guardrail_audit
 from shoppilot.guardrails.input_guard import InputGuard
 from shoppilot.handoff.ownership import (
     append_session_message,
@@ -32,23 +36,17 @@ from shoppilot.handoff.ownership import (
     transition_to_pending_handoff,
 )
 from shoppilot.handoff.package import build_and_save_handoff_package
-from shoppilot.handoff.triggers import HandoffTrigger, evaluate_handoff_trigger
+from shoppilot.handoff.triggers import HandoffTrigger, authority_trigger, evaluate_handoff_trigger
 from shoppilot.llm.provider import ChatModelProtocol
 from shoppilot.pricing.refund import calculate_refund_quote
 from shoppilot.services.mutations import HumanApprovalOverride, create_after_sales_request
 
+if TYPE_CHECKING:
+    from shoppilot.agents.aggregator import ModelFor
+
 _WAITING = "人工客服正在处理，我已记下您的消息，请稍候。"
 _COMFORT = "已为您转接人工客服，请稍候。"
 _RESOLVED = "该会话已结束，未完成事项请开启新会话。"
-_AMOUNT_RULES = frozenset({"REFUND_ABOVE_LIMIT", "AMOUNT_EXCEEDED"})
-_DISPUTE_RULES = frozenset(
-    {
-        "QUALITY_WARRANTY_REVIEW",
-        "DISPUTED_REASON",
-        "EVIDENCE_REVIEW",
-        "PLATFORM_SPECIAL_APPROVAL",
-    }
-)
 _REASONS = frozenset(
     {
         "NO_REASON",
@@ -70,12 +68,14 @@ class BuyerAdmission:
         self,
         *,
         invoke_graph: bool,
+        input_allowed: bool = True,
         waiting_reply: str = "",
         ownership_state: str | None = None,
         handoff_id: str | None = None,
         handoff_request: HandoffTrigger | None = None,
     ) -> None:
         self.invoke_graph = invoke_graph
+        self.input_allowed = input_allowed
         self.waiting_reply = waiting_reply
         self.ownership_state = ownership_state
         self.handoff_id = handoff_id
@@ -89,23 +89,31 @@ def admit_buyer_turn(
     inspected = InputGuard.inspect_user_input(
         request.message, max_chars=settings.guardrail_max_input_chars
     )
-    if not inspected.decision.allowed:
-        return BuyerAdmission(invoke_graph=True)
     row = session.get(SupportSession, request.session_id)
     if row is not None and row.user_id != request.user_id:
         raise ShopPilotDomainError(ErrorCode.NOT_FOUND, "未找到会话。")
     if row is not None and row.ownership_state == "RESOLVED":
         raise ShopPilotDomainError(ErrorCode.INVALID_STATE, _RESOLVED)
     if row is not None and row.ownership_state in {"PENDING_HANDOFF", "HUMAN_OWNED"}:
-        append_session_message(
-            session, request.session_id, "buyer", request.user_id, inspected.sanitized_text
-        )
+        if inspected.decision.allowed:
+            append_session_message(
+                session, request.session_id, "buyer", request.user_id, inspected.sanitized_text
+            )
+        else:
+            record_guardrail_audit(
+                session,
+                session_id=request.session_id,
+                decision=inspected.decision,
+                blocked_content=request.message,
+            )
         return BuyerAdmission(
             invoke_graph=False,
             waiting_reply=_WAITING,
             ownership_state=row.ownership_state,
             handoff_id=_latest_handoff_id(session, request.session_id),
         )
+    if not inspected.decision.allowed:
+        return BuyerAdmission(invoke_graph=True, input_allowed=False)
     text = inspected.sanitized_text or request.message
     if row is None:
         # A neutral first turn must not write before the graph. Another session may be
@@ -180,19 +188,32 @@ def run_prepare_handoff(
     pending: dict[str, JsonValue] = {"summary": trigger.pending_decision_summary, **context}
     if reference is not None:
         pending["reference_quote"] = reference
+    outputs = {
+        **cast(dict[str, dict[str, object]], state.get("published_subtasks", {})),
+        **cast(dict[str, dict[str, object]], state.get("subtask_outputs", {})),
+    }
     package = build_and_save_handoff_package(
         session,
         session_id=session_id,
         trigger=trigger,
         order_ids=_order_ids(context),
         frames=_frames(state),
+        visual_evidence=tuple(
+            VisualEvidence.model_validate(image)
+            for image in cast(list[object], state.get("visual_evidences", []))
+        ),
+        dispute_evidence=tuple(
+            DisputeEvidenceBundle.model_validate(output["dispute_bundle"])
+            for output in outputs.values()
+            if output.get("dispute_bundle") is not None
+        ),
         model=_suggestion_model(models),
         pending_decision=pending,
     )
     return _prepared(package.handoff_id, owned.ownership_state, context)
 
 
-def record_human_decision(
+def _record_human_decision(
     session: Session, session_id: str, body: HumanDecideRequest, handoff_id: str
 ) -> HumanDecisionAuditDTO:
     row = session.get(SupportSession, session_id)
@@ -221,44 +242,43 @@ def record_human_decision(
 
 
 def apply_human_decision(
-    session: Session,
-    state: Mapping[str, object],
-    payload: Mapping[str, object],
-    now: datetime,
-) -> dict[str, object]:
-    decision = payload.get("decision")
-    actor = _text(payload.get("human_agent_id"))
+    session: Session, state: Mapping[str, object], body: HumanDecideRequest, now: datetime
+) -> tuple[HumanDecisionAuditDTO, dict[str, object]]:
     session_id = _text(state.get("session_id"))
-    if decision == "reject":
-        return _reply(_buyer_text(payload), "HUMAN_OWNED")
-    if decision == "return_to_ai":
+    handoff_id = _text(state.get("handoff_id"))
+    actor = body.human_agent_id
+    audit = _record_human_decision(session, session_id, body, handoff_id)
+    ownership = "HUMAN_OWNED"
+    if body.decision == "return_to_ai":
         release_to_ai(session, session_id, actor)
-        return _reply("已转回智能客服，请继续说明您的需求。", "AI_ACTIVE")
-    if decision == "resolve":
+        reply, ownership = "已转回智能客服，请继续说明您的需求。", "AI_ACTIVE"
+    elif body.decision == "resolve":
         resolve_session(session, session_id, "human_agent", actor)
-        return _reply("会话已结束。", "RESOLVED")
-    if decision != "approve":
-        raise ShopPilotDomainError(ErrorCode.VALIDATION_ERROR, "无法识别的人工裁决。")
-    _approve(session, state, payload, actor, now)
-    return _reply("人工已同意这笔退款申请。", "HUMAN_OWNED")
-
-
-def latest_handoff_id(session: Session, session_id: str) -> str:
-    found = _latest_handoff_id(session, session_id)
-    if found is None:
-        raise ShopPilotDomainError(ErrorCode.NOT_FOUND, "没有可裁决的转接单。")
-    return found
+        reply, ownership = "会话已结束。", "RESOLVED"
+    elif body.decision == "reject":
+        reply = body.message_to_buyer or body.reason
+    else:
+        reply = "人工已同意这笔退款申请。"
+    append_session_message(session, session_id, "human_agent", actor, reply)
+    if body.decision == "approve":
+        # The mutation commits its receipt, the pending audit and the reply together.
+        _approve(session, state, audit, now)
+    update: dict[str, object] = {"reply": reply, "ownership_state": ownership}
+    if ownership == "AI_ACTIVE":
+        update.update(
+            handoff_id=None, handoff_context={}, handoff_request=None, handoff_prepared=False
+        )
+    return audit, update
 
 
 def _approve(
     session: Session,
     state: Mapping[str, object],
-    payload: Mapping[str, object],
-    actor: str,
+    audit: HumanDecisionAuditDTO,
     now: datetime,
 ) -> None:
-    approved = payload.get("approved_refund_cents")
-    if type(approved) is not int:
+    approved = audit.approved_refund_cents
+    if approved is None:
         raise ShopPilotDomainError(ErrorCode.VALIDATION_ERROR, "审批金额缺失。")
     context = _stored_context(state)
     reason = _reason(context.get("reason_code"))
@@ -274,7 +294,6 @@ def _approve(
     )
     if approved > quote.max_refundable_cents:
         raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "审批金额超过当前可退金额。")
-    approval_id = _text(payload.get("approval_id"))
     create_after_sales_request(
         session,
         idempotency_key=f"handoff:{_text(state.get('handoff_id'))}:approve",
@@ -283,13 +302,17 @@ def _approve(
         expected_order_version=quote.order_version,
         after_sales_type=cast(AfterSalesType, kind),
         refund_cents=approved,
-        shipping_refund_cents=quote.shipping_refund_cents,
+        shipping_refund_cents=(
+            quote.shipping_refund_cents
+            if kind == "RETURN_REFUND" or approved == quote.max_refundable_cents
+            else 0
+        ),
         reason="人工特批退款",
         reason_code=quote.reason_code,
         support_session_id=_text(state.get("session_id")),
         human_approval=HumanApprovalOverride(
-            human_agent_id=actor,
-            approval_id=approval_id,
+            human_agent_id=audit.human_agent_id,
+            approval_id=audit.approval_id,
             approved_refund_cents=approved,
         ),
     )
@@ -317,29 +340,18 @@ def _output_trigger(raw: object) -> HandoffTrigger | None:
         return None
     rule = eligibility.get("policy_rule_id")
     rule_id = rule if isinstance(rule, str) else ""
-    if rule_id in _AMOUNT_RULES:
-        return HandoffTrigger(
-            reason_code="AMOUNT_EXCEEDED",
-            policy_hits=(rule_id,),
-            pending_decision_summary="退款超过自动审批上限，需要人工决定是否特批。",
-        )
-    if raw.get("domain") == "dispute" or rule_id in _DISPUTE_RULES:
-        return HandoffTrigger(
-            reason_code="DISPUTE_ARBITRATION",
-            policy_hits=(rule_id or "dispute",),
-            pending_decision_summary="争议需要人工核对证据后再裁决。",
-        )
-    return None
+    domain = raw.get("domain")
+    return authority_trigger(rule_id, domain if isinstance(domain, str) else None)
 
 
 def _context(state: Mapping[str, object]) -> dict[str, str]:
     slots = state.get("subtask_slots")
-    if not isinstance(slots, dict):
+    outputs = state.get("subtask_outputs")
+    if not isinstance(slots, dict) or not isinstance(outputs, dict):
         return {}
-    for raw in slots.values():
-        found = _slot_context(raw)
-        if found:
-            return found
+    for key, output in outputs.items():
+        if _output_trigger(output) is not None:
+            return _slot_context(slots.get(key))
     return {}
 
 
@@ -358,7 +370,7 @@ def _slot_context(raw: object) -> dict[str, str]:
         "order_id": order_id,
         "item_id": item_id,
         "reason_code": reason if isinstance(reason, str) else "OTHER",
-        "after_sales_type": intent if isinstance(intent, str) else "RETURN_REFUND",
+        "after_sales_type": intent if isinstance(intent, str) else "",
     }
 
 
@@ -438,20 +450,6 @@ def _prepared(
         "handoff_prepared": True,
         "reply": _COMFORT,
     }
-
-
-def _reply(reply: str, ownership_state: str) -> dict[str, object]:
-    return {"reply": reply, "ownership_state": ownership_state}
-
-
-def _buyer_text(payload: Mapping[str, object]) -> str:
-    message = payload.get("message_to_buyer")
-    if isinstance(message, str) and message.strip():
-        return message
-    reason = payload.get("reason")
-    if isinstance(reason, str) and reason.strip():
-        return reason
-    return "人工未同意继续办理。"
 
 
 def _latest_package(session: Session, session_id: str) -> HandoffPackageRecord | None:

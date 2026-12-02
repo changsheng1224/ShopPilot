@@ -1,5 +1,7 @@
 """Shared business contracts."""
 
+from typing import TYPE_CHECKING
+
 from shoppilot.contracts.events import (
     BusinessEventRequest,
     BusinessEventResult,
@@ -65,7 +67,12 @@ from shoppilot.contracts.task_stack import (
     TaskFrameSummary,
 )
 
+if TYPE_CHECKING:
+    from shoppilot.contracts import simulation as simulation
+
+
 __all__ = [
+    "simulation",
     "BusinessEventRequest",
     "BusinessEventResult",
     "ClaimSessionRequest",

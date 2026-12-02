@@ -11,6 +11,8 @@ from shoppilot.contracts.common import Identifier
 from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
 from shoppilot.contracts.guardrail import DEFAULT_GUARDRAIL_MAX_INPUT_CHARS
 
+type UnitCost = Annotated[float, Field(ge=0, allow_inf_nan=False)]
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -25,6 +27,12 @@ class Settings(BaseSettings):
     env: Literal["local", "test", "eval", "prod"] = "local"
     db_url: str = "sqlite:///shoppilot.db"
     echo_sql: bool = Field(default=False, strict=False)
+
+    eval_max_turns: Annotated[int, Field(gt=0)] = 12
+    eval_simulator_model: Identifier | None = None
+    eval_qa_model: Identifier | None = None
+    eval_input_cost_per_million_usd: UnitCost | None = None
+    eval_output_cost_per_million_usd: UnitCost | None = None
 
     llm_provider: Literal["openai_compatible", "fake"] = "fake"
     llm_base_url: AnyHttpUrl | None = None

@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import httpx
 import pytest
+from langchain_core.messages import AIMessage
 from langchain_openai import ChatOpenAI
 from pydantic import AnyHttpUrl, SecretStr, ValidationError
 
@@ -84,6 +85,11 @@ def test_openai_requests_and_normalized_replies() -> None:
                 "object": "chat.completion",
                 "created": 1,
                 "model": "shop-model",
+                **(
+                    {"usage": {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}}
+                    if "tools" in payload
+                    else {}
+                ),
                 "choices": [
                     {
                         "index": 0,
@@ -103,6 +109,7 @@ def test_openai_requests_and_normalized_replies() -> None:
         assert constructor.call_args.kwargs["max_retries"] == 1
         lookup = model.bind_tools([STOCK, ORDER])
         reply = lookup.invoke([("user", "查订单")])
+        assert reply.usage and (reply.usage.input_tokens, reply.usage.output_tokens) == (7, 3)
         assert reply.text == "查询"
         assert reply.tool_calls == (
             ToolCallProposal(name="find_order", args={"order_id": "A"}, id="one"),
@@ -112,6 +119,7 @@ def test_openai_requests_and_normalized_replies() -> None:
         decision = lookup.bind_tools([]).invoke(
             [("system", "原始要求"), ("user", "取消")], response_schema=ConfirmationDecision
         )
+        assert decision.usage is None
         assert decision.parse_structured(ConfirmationDecision).action == "cancel"
 
 
@@ -130,6 +138,7 @@ def test_views_share_script_and_audit_but_keep_independent_bindings() -> None:
     lookup = model.bind_tools([ORDER])
     confirm = lookup.bind_tools([])
     reply = lookup.invoke([("user", "订单 A")])
+    assert reply.usage is None
     assert reply.text == "正在查单" and reply.tool_calls == calls
     result = confirm.invoke([("user", "改成另一件")], response_schema=ConfirmationDecision)
     changes = result.parse_structured(ConfirmationDecision).changes
@@ -157,3 +166,19 @@ def test_contradictory_confirmation_cannot_be_consumed_as_a_decision() -> None:
     reply = AssistantReply(text='{"action":"confirm","changes":{"item_id":"B"}}')
     with pytest.raises(ValidationError):
         reply.parse_structured(ConfirmationDecision)
+
+
+@pytest.mark.parametrize(
+    "counts",
+    [
+        {"input_tokens": 2},
+        {"input_tokens": True, "output_tokens": 1},
+        {"input_tokens": 1, "output_tokens": -1},
+        {"input_tokens": "3", "output_tokens": 0},
+    ],
+)
+def test_malformed_usage_preserves_response(counts: dict[str, object]) -> None:
+    answer = AIMessage(content="reply").model_copy(update={"usage_metadata": counts})
+    with patch.object(ChatOpenAI, "invoke", return_value=answer):
+        reply = create_chat_model(endpoint()).invoke([("user", "hello")])
+    assert reply.usage is None and reply.text == "reply"

@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from shoppilot.contracts.common import MutationResult
-from shoppilot.contracts.dto import AfterSalesStatus
+from shoppilot.contracts.dto import AfterSalesDTO, AfterSalesStatus
 from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
 from shoppilot.contracts.events import (
     BusinessEventRequest,
@@ -46,9 +46,9 @@ def consume_business_event(
                 ErrorCode.IDEMPOTENCY_CONFLICT, "同一事件编号已对应不同内容。"
             )
         return _replay(session, stored)
-    _apply_authoritative(session, event)
+    receipt = _apply_authoritative(session, event)
     try:
-        task, note = _project(session, event, now)
+        task, note = _project(session, event, now, receipt)
         session.commit()
     except BaseException:
         session.rollback()
@@ -66,14 +66,13 @@ def list_buyer_notifications(session: Session, user_id: str) -> list[TaskNotific
     return list(rows)
 
 
-def _apply_authoritative(session: Session, event: BusinessEventRequest) -> None:
+def _apply_authoritative(session: Session, event: BusinessEventRequest) -> MutationResult:
     if event.event_type == "LOGISTICS_EXCEPTION":
-        _apply_shipment(session, event)
-        return
-    _apply_after_sales(session, event)
+        return _apply_shipment(session, event)
+    return _apply_after_sales(session, event)
 
 
-def _apply_shipment(session: Session, event: BusinessEventRequest) -> None:
+def _apply_shipment(session: Session, event: BusinessEventRequest) -> MutationResult:
     tracking_no = event.tracking_no
     order_id = event.order_id
     anomaly = event.anomaly
@@ -98,7 +97,7 @@ def _apply_shipment(session: Session, event: BusinessEventRequest) -> None:
             entity_id=tracking_no,
         )
 
-    execute_idempotent(
+    return execute_idempotent(
         session,
         idempotency_key=key,
         operation="apply_shipment_anomaly",
@@ -107,12 +106,16 @@ def _apply_shipment(session: Session, event: BusinessEventRequest) -> None:
     )
 
 
-def _apply_after_sales(session: Session, event: BusinessEventRequest) -> None:
+def _apply_after_sales(session: Session, event: BusinessEventRequest) -> MutationResult:
     if event.after_sales_id is None:
         raise ShopPilotDomainError(ErrorCode.VALIDATION_ERROR, "售后事件缺少售后单。")
     case = session.get(AfterSales, event.after_sales_id)
     if case is None:
         raise ShopPilotDomainError(ErrorCode.NOT_FOUND, "未找到售后单。")
+    if event.order_id is not None and event.order_id != case.order_id:
+        raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "事件订单与售后单不一致。")
+    if event.event_type == "REFUND_CREDITED" and event.refund_cents != case.refund_cents:
+        raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "到账金额与售后单不一致。")
     key = f"event:{event.event_id}:after_sales"
     recorded = _recorded_version(session, key)
     # A committed receipt is replayed even though the case has already left the prior status.
@@ -122,7 +125,7 @@ def _apply_after_sales(session: Session, event: BusinessEventRequest) -> None:
     else:
         target = _written_status(event.event_type)
         expected = recorded
-    advance_after_sales_status(
+    return advance_after_sales_status(
         session,
         idempotency_key=key,
         after_sales_id=case.after_sales_id,
@@ -166,7 +169,7 @@ def _recorded_version(session: Session, key: str) -> int | None:
 
 
 def _project(
-    session: Session, event: BusinessEventRequest, now: datetime
+    session: Session, event: BusinessEventRequest, now: datetime, receipt: MutationResult
 ) -> tuple[ServiceTask, TaskNotification]:
     session.add(_event_row(event))
     session.flush()
@@ -179,6 +182,7 @@ def _project(
         audience=audience,
         session_id=session_id,
         now=now,
+        receipt=receipt,
     )
     return task, note
 
@@ -290,9 +294,10 @@ def _insert_notification(
     audience: str,
     session_id: str | None,
     now: datetime,
+    receipt: MutationResult,
 ) -> TaskNotification:
     case = session.get(AfterSales, task.after_sales_id) if task.after_sales_id else None
-    message = _message(event, case.refund_cents if case is not None else None)
+    message = _message(event, case, receipt)
     note = TaskNotification(
         notification_id=uuid4().hex,
         event_id=event.event_id,
@@ -308,27 +313,28 @@ def _insert_notification(
     return note
 
 
-def _message(event: BusinessEventRequest, refund_cents: int | None) -> str:
+def _message(event: BusinessEventRequest, case: AfterSales | None, receipt: MutationResult) -> str:
+    facts = OutputFactContext(fsm_state="INIT")
     if event.event_type == "LOGISTICS_EXCEPTION":
         text = f"订单物流更新为{_ANOMALY.get(event.anomaly or '', '异常')}，请查看最新进度。"
-        return _checked(text, None)
-    if event.event_type == "MERCHANT_APPROVED":
-        return _checked("商家已同意本次售后，请按指引继续办理。", None)
-    if refund_cents is None:
-        raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "进度通知缺少权威退款金额。")
-    yuan = f"{refund_cents // 100}.{refund_cents % 100:02d}"
-    if event.event_type == "RETURN_PARCEL_SIGNED":
-        text = f"您的退货包裹仓库已签收，退款 {yuan} 元预计原路退回。"
+    elif event.event_type == "MERCHANT_APPROVED":
+        text = "商家已同意本次售后，请按指引继续办理。"
     else:
-        text = f"本次退款金额为 {yuan} 元，预计原路退回。"
-    return _checked(text, refund_cents)
-
-
-def _checked(text: str, refund_cents: int | None) -> str:
-    amounts = () if refund_cents is None else (refund_cents,)
-    finding = inspect_output_rules(
-        text, OutputFactContext(fsm_state="INIT", extra_allowed_amounts_cents=amounts)
-    )
+        if case is None:
+            raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "进度通知缺少权威售后单。")
+        claim = AfterSalesDTO.model_validate(case)
+        facts = OutputFactContext(
+            fsm_state="SETTLED",
+            intent=claim.after_sales_type,
+            after_sales=claim,
+            mutation_receipt=receipt,
+        )
+        yuan = f"{claim.refund_cents // 100}.{claim.refund_cents % 100:02d}"
+        if event.event_type == "RETURN_PARCEL_SIGNED":
+            text = f"您的退货包裹仓库已签收，退款 {yuan} 元预计原路退回。"
+        else:
+            text = f"退款 {yuan} 元已到账。"
+    finding = inspect_output_rules(text, facts)
     if finding is not None:
         raise ShopPilotDomainError(ErrorCode.INVALID_STATE, "进度通知未通过输出校验。")
     return text

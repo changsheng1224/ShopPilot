@@ -19,7 +19,7 @@ from shoppilot.contracts.multimodal import ImageAttachment
 from shoppilot.contracts.policy import ReasonCode
 from shoppilot.contracts.pricing import CheckoutDraft
 from shoppilot.contracts.task_stack import DisambiguationCard, EntryContext, TaskFrameSummary
-from shoppilot.contracts.tools import ToolResult
+from shoppilot.contracts.tools import RecordedToolCall
 
 type AfterSalesIntent = Literal["RETURN_REFUND", "REFUND_ONLY", "EXCHANGE", "CHANGE_ADDRESS"]
 
@@ -103,9 +103,9 @@ class ConfirmationSnapshot(ReadModel):
         return self
 
 
-class ToolCallTrace(ReadModel):
+class ToolCallTrace(RecordedToolCall):
+    stage: Literal["prepare", "execute"] = "execute"
     args: dict[str, JsonValue]
-    result: ToolResult
 
 
 class NodeToolTrace(ReadModel):

@@ -1,0 +1,45 @@
+scenario_id: "interrupt_return_to_cancel_other_order"
+title: "挂起退款并取消另一笔订单"
+category: "multi_order_interrupt"
+demo_preset: "multi_order_stack"
+initial_db_seed:
+  anchor_time: "2026-01-15T12:00:00Z"
+  users:
+    - {"user_id": "buyer", "name": "林宁", "vip_level": "regular"}
+  products:
+    - {"product_id": "buds", "shop_id": "audio", "name": "通勤入耳耳机", "category": "配件", "return_policy_tag": "seven_day_no_reason"}
+  skus:
+    - {"sku_id": "buds-black", "product_id": "buds", "specs": {"颜色": "黑色"}, "price_cents": 12900, "available_stock": 8, "dispatch_within_hours": 24}
+  orders:
+    - {"order_id": "earbuds-black", "user_id": "buyer", "shop_id": "audio", "status": "DELIVERED", "paid_cents": 12900, "shipping_cents": 0, "shipping_address": "青禾路12号", "created_days_ago": 6, "paid_days_ago": 6, "shipped_days_ago": 4, "delivered_days_ago": 3}
+    - {"order_id": "pending-kit", "user_id": "buyer", "shop_id": "audio", "status": "PAID", "paid_cents": 12900, "shipping_cents": 0, "shipping_address": "青禾路12号", "created_days_ago": 6, "paid_days_ago": 6}
+    - {"order_id": "spare-order", "user_id": "buyer", "shop_id": "audio", "status": "DELIVERED", "paid_cents": 12900, "shipping_cents": 0, "shipping_address": "青禾路12号", "created_days_ago": 6, "paid_days_ago": 6, "shipped_days_ago": 4, "delivered_days_ago": 3}
+  order_items:
+    - {"order_id": "earbuds-black", "item_id": "earbuds-black-line", "sku_id": "buds-black", "qty": 1, "unit_price_cents": 12900, "paid_cents": 12900}
+    - {"order_id": "pending-kit", "item_id": "pending-kit-line", "sku_id": "buds-black", "qty": 1, "unit_price_cents": 12900, "paid_cents": 12900}
+    - {"order_id": "spare-order", "item_id": "spare-order-line", "sku_id": "buds-black", "qty": 1, "unit_price_cents": 12900, "paid_cents": 12900}
+user_persona:
+  buyer_user_id: "buyer"
+  goal_summary: "先办理耳机退货，插话取消 pending-kit，然后回来确认退货。"
+  hidden_facts:
+    - "spare-order 完全无关。"
+  planned_events:
+    - {"trigger_turn": 2, "instruction": "暂停退货，要求取消 pending-kit。"}
+    - {"trigger_turn": 3, "instruction": "确认取消。"}
+    - {"trigger_turn": 4, "instruction": "切回挂起的退款。"}
+    - {"trigger_turn": 5, "instruction": "重新核对后确认退货。"}
+  stop_conditions:
+    - "两笔操作分别有回执，第三单没有变化。"
+  after_sales_requests:
+    - {"order_id": "earbuds-black", "item_id": "earbuds-black-line", "after_sales_type": "RETURN_REFUND", "reason_code": "QUALITY_DEFECT"}
+expected_db_assertions:
+  after_sales:
+    - {"order_id": "earbuds-black", "item_id": "earbuds-black-line", "after_sales_type": "RETURN_REFUND", "reason_code": "QUALITY_DEFECT", "status": "APPLIED", "refund_cents": 12900, "shipping_refund_cents": 0}
+  orders:
+    - {"order_id": "pending-kit", "status": "CANCELLED", "cancel_reason": "不想要了"}
+  sku_stocks:
+    - {"sku_id": "buds-black", "available_stock": 9}
+  unchanged_order_ids:
+    - "spare-order"
+expected_behavior_assertions:
+  expected_handoff: false

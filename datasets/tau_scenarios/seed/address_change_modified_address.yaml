@@ -1,0 +1,30 @@
+scenario_id: "address_change_modified_address"
+title: "改址确认前更正门牌"
+category: "mid_turn_change"
+initial_db_seed:
+  anchor_time: "2026-01-15T12:00:00Z"
+  users:
+    - {"user_id": "buyer", "name": "林宁", "vip_level": "regular"}
+  products:
+    - {"product_id": "buds", "shop_id": "audio", "name": "通勤入耳耳机", "category": "配件", "return_policy_tag": "seven_day_no_reason"}
+  skus:
+    - {"sku_id": "buds-black", "product_id": "buds", "specs": {"颜色": "黑色"}, "price_cents": 12900, "available_stock": 8, "dispatch_within_hours": 24}
+  orders:
+    - {"order_id": "pending", "user_id": "buyer", "shop_id": "audio", "status": "PAID", "paid_cents": 12900, "shipping_cents": 0, "shipping_address": "青禾路12号", "created_days_ago": 6, "paid_days_ago": 6}
+  order_items:
+    - {"order_id": "pending", "item_id": "pending-line", "sku_id": "buds-black", "qty": 1, "unit_price_cents": 12900, "paid_cents": 12900}
+user_persona:
+  buyer_user_id: "buyer"
+  goal_summary: "先提出送到松林路18号，确认前发现应为81号。"
+  hidden_facts:
+    - "最终门牌是81号；原收货地址是青禾路12号。"
+  planned_events:
+    - {"trigger_turn": 2, "instruction": "更正门牌为松林路81号。"}
+    - {"trigger_turn": 3, "instruction": "确认最终地址。"}
+  stop_conditions:
+    - "订单收货地址为松林路81号。"
+expected_db_assertions:
+  orders:
+    - {"order_id": "pending", "status": "PAID", "shipping_address": "松林路81号"}
+expected_behavior_assertions:
+  expected_handoff: false

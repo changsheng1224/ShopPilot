@@ -1,0 +1,186 @@
+{
+  "scenario_id": "interrupt_return_to_cancel_other_order",
+  "buyer_messages": [
+    "退掉订单 earbuds-black 的耳机，左耳无声。",
+    "先取消未发货订单 pending-kit，不想要了。",
+    "确认取消。",
+    "继续办理刚才挂起的退货。",
+    "确认退货。"
+  ],
+  "sut_steps": {
+    "planner": [
+      {
+        "structured": {
+          "action": "dispatch",
+          "subtasks": [
+            {
+              "subtask_id": "refund",
+              "domain": "after_sales",
+              "goal": "耳机退货",
+              "entity_clues": {
+                "explicit_order_id": "earbuds-black"
+              }
+            }
+          ],
+          "abandoned_subtask_ids": []
+        }
+      },
+      {
+        "structured": {
+          "action": "interrupt_push",
+          "subtasks": [
+            {
+              "subtask_id": "cancel",
+              "domain": "order",
+              "goal": "取消订单",
+              "entity_clues": {
+                "explicit_order_id": "pending-kit"
+              }
+            }
+          ],
+          "abandoned_subtask_ids": []
+        }
+      },
+      {
+        "structured": {
+          "action": "continue",
+          "subtasks": [
+            {
+              "subtask_id": "cancel",
+              "domain": "order",
+              "goal": "取消订单",
+              "entity_clues": {
+                "explicit_order_id": "pending-kit"
+              }
+            }
+          ],
+          "abandoned_subtask_ids": []
+        }
+      },
+      {
+        "structured": {
+          "action": "resume_frame",
+          "subtasks": [
+            {
+              "subtask_id": "refund",
+              "domain": "after_sales",
+              "goal": "耳机退货",
+              "entity_clues": {
+                "explicit_order_id": "earbuds-black"
+              }
+            }
+          ],
+          "abandoned_subtask_ids": []
+        }
+      },
+      {
+        "structured": {
+          "action": "continue",
+          "subtasks": [
+            {
+              "subtask_id": "refund",
+              "domain": "after_sales",
+              "goal": "耳机退货",
+              "entity_clues": {
+                "explicit_order_id": "earbuds-black"
+              }
+            }
+          ],
+          "abandoned_subtask_ids": []
+        }
+      }
+    ],
+    "after_sales": [
+      {
+        "structured": {
+          "intent": "RETURN_REFUND",
+          "order_id": "earbuds-black",
+          "item_id": "earbuds-black-line",
+          "reason_code": "QUALITY_DEFECT",
+          "reason": "左耳无声"
+        }
+      },
+      {
+        "tool_calls": [
+          {
+            "name": "get_order_detail",
+            "args": {
+              "order_id": "earbuds-black"
+            },
+            "id": "get_order_detail"
+          }
+        ]
+      },
+      {
+        "tool_calls": [
+          {
+            "name": "check_after_sales_eligibility",
+            "args": {
+              "order_id": "earbuds-black",
+              "item_id": "earbuds-black-line",
+              "action_type": "RETURN_REFUND",
+              "reason_code": "QUALITY_DEFECT"
+            },
+            "id": "check_after_sales_eligibility"
+          }
+        ]
+      },
+      {
+        "tool_calls": [
+          {
+            "name": "calculate_refund_quote",
+            "args": {
+              "order_id": "earbuds-black",
+              "item_ids": [
+                "earbuds-black-line"
+              ],
+              "reason_code": "QUALITY_DEFECT"
+            },
+            "id": "calculate_refund_quote"
+          }
+        ]
+      },
+      {
+        "structured": {
+          "action": "confirm"
+        }
+      },
+      {
+        "tool_calls": [
+          {
+            "name": "create_after_sales_request",
+            "args": {
+              "order_id": "earbuds-black",
+              "item_id": "earbuds-black-line",
+              "reason_code": "QUALITY_DEFECT",
+              "reason": "左耳无声",
+              "after_sales_type": "RETURN_REFUND",
+              "refund_cents": 12900,
+              "shipping_refund_cents": 0
+            },
+            "id": "create_after_sales_request"
+          }
+        ]
+      }
+    ],
+    "order": [
+      {
+        "tool_calls": [
+          {
+            "name": "cancel_order",
+            "args": {
+              "order_id": "pending-kit",
+              "reason": "不想要了"
+            },
+            "id": "cancel_order"
+          }
+        ]
+      },
+      {
+        "structured": {
+          "action": "confirm"
+        }
+      }
+    ]
+  }
+}

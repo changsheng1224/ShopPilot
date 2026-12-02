@@ -1,0 +1,134 @@
+{
+  "scenario_id": "damaged_parcel_vision_dispute",
+  "buyer_messages": [
+    "damaged 的耳罩在签收时已经裂开了，请帮我处理。",
+    "补上刚才说的耳罩破损照片。",
+    "damaged 签收已经十天了，耳罩有裂纹，我申请货损退货退款，请人工复核。"
+  ],
+  "sut_steps": {
+    "planner": [
+      {
+        "structured": {
+          "action": "dispatch",
+          "subtasks": [
+            {
+              "subtask_id": "dispute",
+              "domain": "dispute",
+              "goal": "登记耳罩货损",
+              "entity_clues": {
+                "explicit_order_id": "damaged"
+              }
+            }
+          ],
+          "abandoned_subtask_ids": []
+        }
+      },
+      {
+        "structured": {
+          "action": "continue",
+          "subtasks": [
+            {
+              "subtask_id": "dispute",
+              "domain": "dispute",
+              "goal": "登记耳罩货损",
+              "entity_clues": {
+                "explicit_order_id": "damaged"
+              }
+            }
+          ],
+          "abandoned_subtask_ids": []
+        }
+      },
+      {
+        "structured": {
+          "action": "dispatch",
+          "subtasks": [
+            {
+              "subtask_id": "after_sales",
+              "domain": "after_sales",
+              "goal": "办理耳罩货损退货",
+              "entity_clues": {
+                "explicit_order_id": "damaged"
+              }
+            }
+          ],
+          "abandoned_subtask_ids": []
+        }
+      }
+    ],
+    "dispute": [
+      {
+        "structured": {
+          "kind": "damage",
+          "order_id": "damaged",
+          "statement": "耳罩在签收时已经裂开了"
+        }
+      },
+      {
+        "structured": {}
+      }
+    ],
+    "handoff": [
+      {
+        "structured": {
+          "suggested_actions": [
+            "核实照片中的耳罩裂纹和已登记的争议单。"
+          ]
+        }
+      }
+    ],
+    "after_sales": [
+      {
+        "structured": {
+          "intent": "RETURN_REFUND",
+          "order_id": "damaged",
+          "item_id": "damaged-line",
+          "reason_code": "DAMAGED",
+          "reason": "耳罩有裂纹"
+        }
+      },
+      {
+        "tool_calls": [
+          {
+            "name": "get_order_detail",
+            "args": {
+              "order_id": "damaged"
+            },
+            "id": "get_order_detail"
+          }
+        ]
+      },
+      {
+        "tool_calls": [
+          {
+            "name": "check_after_sales_eligibility",
+            "args": {
+              "order_id": "damaged",
+              "item_id": "damaged-line",
+              "action_type": "RETURN_REFUND",
+              "reason_code": "DAMAGED"
+            },
+            "id": "check_after_sales_eligibility"
+          }
+        ]
+      }
+    ],
+    "reviewer": [
+      {
+        "structured": {
+          "compliant": true
+        }
+      }
+    ]
+  },
+  "vision_observations": {
+    "ear-photo": {
+      "kind": "damaged_product",
+      "confidence": 0.98,
+      "needs_human_review": false,
+      "damage_part": "右侧耳罩",
+      "damage_severity": "moderate",
+      "damage_summary": "耳罩外壳有明显裂纹"
+    }
+  }
+}
