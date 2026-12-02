@@ -169,6 +169,8 @@ type TurnEvidence = tuple[tuple[SubtaskEvidence, ...], tuple[GuardrailDecision, 
 
 class SystemUnderTest(Protocol):
     @property
+    def require_guardrail_audit(self) -> bool: ...
+    @property
     def initial_snapshot(self) -> Snapshot: ...
     @property
     def meters(self) -> TrialMeters: ...
@@ -302,6 +304,7 @@ def trial_database(
 
 @dataclass
 class ShopPilotSut:
+    require_guardrail_audit: ClassVar[bool] = True
     system_name: ClassVar[str] = "shoppilot"
     service: ChatService
     session_factory: Callable[[], Session]

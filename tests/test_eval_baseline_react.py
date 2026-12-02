@@ -337,7 +337,7 @@ def play(
                 sut,
                 ScriptedUserSimulator(script),
                 settings=settings,
-                system_name="single_agent_react",
+                system_name="experiment-label",
                 record_trajectory=traces.append,
             )
         )
@@ -406,6 +406,8 @@ def test_pending_handoff_probe_records_the_actual_extra_model_call() -> None:
     )
     assert result.handed_off_to_human and result.objective_verdict == "fail_policy_violation"
     assert [t.post_handoff_sut_calls for t in trace.turns] == [0, 1]
+    for missing in ("order_snapshots", "policy_hits", "suggested_actions"):
+        assert any(missing in detail for detail in result.failed_assertion_details)
     assert result.qa_scores and result.qa_scores.handoff_completeness == 0
     assert trace.turns[-1].handoff_id == trace.turns[0].handoff_id
 

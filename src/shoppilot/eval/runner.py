@@ -32,7 +32,6 @@ def _finish_trial(
     model: ChatModelProtocol | None,
     trial_index: int,
     skip_qa: bool,
-    system_name: str,
 ) -> tuple[ObjectiveOutcome, QaReportDTO | None]:
     with sut.session_factory() as session:
         objective = evaluate_scenario_outcome(
@@ -40,7 +39,7 @@ def _finish_trial(
             sut.initial_snapshot,
             trajectory,
             scenario,
-            require_guardrail_audit=system_name != "single_agent_react",
+            require_guardrail_audit=sut.require_guardrail_audit,
         )
         if skip_qa:
             return objective, None
@@ -111,7 +110,6 @@ async def run_scenario(
             qa_model,
             trial_index,
             skip_qa,
-            system_name,
         )
     usage = sut.usage_summary
     buyer, qa = sut.meters.simulator.summary(), sut.meters.qa.summary()

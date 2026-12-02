@@ -52,6 +52,7 @@ class _ObservedTurn(ChatResponse):
 
 @dataclass
 class SingleAgentBaselineSut:
+    require_guardrail_audit: ClassVar[bool] = False
     system_name: ClassVar[str] = "single_agent_react"
     session_factory: Callable[[], Session]
     clock: Callable[[], datetime]
