@@ -466,6 +466,8 @@ def test_runner_reviews_evidence_from_candidate_without_supervisor() -> None:
     with ShopPilotSut.open(scenario, settings, script=script) as storage:
 
         class Candidate:
+            require_guardrail_audit = False
+
             def __init__(self) -> None:
                 self.initial_snapshot = storage.initial_snapshot
                 self.session_factory = storage.session_factory

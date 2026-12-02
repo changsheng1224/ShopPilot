@@ -201,6 +201,7 @@ def test_sensitive_domain_errors_are_sanitized(
 
 def test_openapi_documents_routes_and_actual_error_models(client: TestClient) -> None:
     doc = client.get("/openapi.json").json()
+    assert doc["info"]["version"] == "1.0.0"
     paths = doc["paths"]
     assert {path for path, spec in paths.items() if "post" in spec} == {
         RESET,

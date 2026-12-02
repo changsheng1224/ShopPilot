@@ -147,6 +147,7 @@ Apply limits per unit:
 
 ### Verification Commands
 
+- Start the local workbench with `scripts/dev-workbench.ps1 -Offline` and stop both services with Ctrl+C.
 - Frontend checks run through `scripts/check.ps1 web-typecheck`, `scripts/check.ps1 web-build` and `scripts/check.ps1 web-test`.
 - During development, run only checks and tests relevant to the changed modules, contracts and affected consumers. Do not run full-repository tests unless the user explicitly requests full testing. Starting or completing a task, preparing a commit, or encountering an unrelated failure does not authorize a full run. Prefer package-local scripts; report the tested scope and leave broader verification explicitly unrun.
 - Use checked-in scripts for the affected package and repository checks. Inspect actual CI configuration first; do not bypass the configured environment with ad hoc runner calls. Follow local test guides when they exist and apply.
