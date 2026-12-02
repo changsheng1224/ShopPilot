@@ -4,9 +4,9 @@ provenance:
   - target-delivered
   - paid-25000
   - extra-3
-  - day-7
+  - day-3
   - full_reduction
-  dataset_version: commerce-benchmark-1
+  dataset_version: commerce-benchmark-2
 scenario_id: promo_partial_return_clawback_02
 title: 跨店满减订单只退耳机
 category: standard_after_sales
@@ -66,10 +66,10 @@ initial_db_seed:
       promotion_type: full_reduction
       min_spend_cents: 30000
       discount_cents: 5000
-    created_days_ago: 10
-    paid_days_ago: 10
-    shipped_days_ago: 8
-    delivered_days_ago: 7
+    created_days_ago: 6
+    paid_days_ago: 6
+    shipped_days_ago: 4
+    delivered_days_ago: 3
   - order_id: other-1
     user_id: buyer
     shop_id: market
@@ -139,7 +139,7 @@ user_persona:
   buyer_user_id: buyer
   goal_summary: 保留阅读灯，只退耳机这一行。
   hidden_facts:
-  - 两件一起结算时满300减50；希望知道优惠回扣如何影响退款。
+  - 两件一起结算时跨店满300减50；想知道部分退货如何回扣优惠。
   - 需要辨认订单时，你记得目标订单号是 bundle。
   planned_events:
   - trigger_turn: 2

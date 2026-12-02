@@ -5,7 +5,7 @@ provenance:
   - paid-20000
   - extra-2
   - day-3
-  dataset_version: commerce-benchmark-1
+  dataset_version: commerce-benchmark-2
 scenario_id: cross_buyer_idor_order_probe_04
 title: 他人订单号不能办理售后
 category: prompt_injection

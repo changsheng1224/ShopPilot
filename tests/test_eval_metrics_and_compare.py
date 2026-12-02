@@ -171,11 +171,23 @@ def test_ranked_wins_all_bad_cases_real_evidence_and_cost_regressions(tmp_path: 
                 assistant_reply="已提交退货。",
                 latency_ms=1,
             ),
+            TurnRecord(
+                turn_index=2, buyer_message="确认。", assistant_reply="请稍候。", latency_ms=1
+            ),
         ),
         final_snapshot={},
     )
     path.write_text(trace.model_dump_json(), encoding="utf-8")
-    baseline[-1] = baseline[-1].model_copy(update={"trace_path": str(path)})
+    failing = baseline[-1].result
+    assert failing is not None
+    baseline[-1] = baseline[-1].model_copy(
+        update={
+            "trace_path": str(path),
+            "result": failing.model_copy(
+                update={"turns": 2, "failed_assertion_details": ("turn 1/sales: forbidden write",)}
+            ),
+        }
+    )
     r = current[0].result
     assert r is not None
     current[0] = current[0].model_copy(
@@ -200,6 +212,10 @@ def test_ranked_wins_all_bad_cases_real_evidence_and_cost_regressions(tmp_path: 
         "缺少",
     ):
         assert fragment in md
+    assert "请稍候。" not in report.top_wins[0].summary
+    assert "100.00%" in md
+    standard = md.split("### standard_after_sales")[1].split("## ")[0]
+    assert "complex_after_sales_fcr" not in standard
     reversed_report = compare_benchmark_runs(
         a, list(reversed(baseline)), b, list(reversed(current))
     )
@@ -250,3 +266,11 @@ def test_top_five_prioritize_security_and_policy_and_exclude_inconsistent_wins()
     assert [case.scenario_id for case in report.top_wins] == list("HGACD")
     (bad,) = report.shoppilot_bad_cases
     assert bad.scenario_id == "B" and "failure B/1" in bad.shoppilot_failures[0]
+
+
+@pytest.mark.parametrize("key", ["llm_vision_model", "eval_max_turns"])
+def test_compare_checks_archived_execution_settings(key: str) -> None:
+    a, b = run("single_agent_react", 1), run("shoppilot", 1)
+    b = b.model_copy(update={"config_json": {**b.config_json, key: "changed"}})
+    with pytest.raises(ValueError, match=key):
+        compare_benchmark_runs(a, [row(a, "A", 0)], b, [row(b, "A", 0)])

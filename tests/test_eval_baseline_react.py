@@ -435,13 +435,21 @@ def test_visual_observation_reaches_agent_and_is_billed_to_sut() -> None:
             user_id="buyer",
             evidence_refs=["ear-photo"],
         ),
-        call("transfer_to_human", reason_code="DISPUTE_ARBITRATION", summary="已登记货损"),
+        call(
+            "transfer_to_human",
+            reason_code="DISPUTE_ARBITRATION",
+            summary="已登记货损",
+            order_ids=["damaged"],
+            policy_hits=["货损争议需要人工复核"],
+            suggested_actions=["核对照片和工单"],
+        ),
         ScriptedStep(text="已登记工单并转人工。"),
     ]
     result, trace, model = play(
         "damaged_parcel_vision_dispute", steps, ("货损。", "已上传。"), vision=vision
     )
     assert trace.turns[-1].attachment_ids == ("ear-photo",) and result.handed_off_to_human
+    assert result.objective_verdict == "pass", result.failed_assertion_details
     assert result.sut_tokens == TokenUsage(input_tokens=25, output_tokens=10)
     assert result.simulator_tokens == TokenUsage(input_tokens=0, output_tokens=0)
     assert "外壳裂纹" in model.prompts[1][-1].text and "base64" not in model.prompts[1][-1].text
@@ -556,3 +564,60 @@ def test_offline_baseline_never_uses_role_script_or_online_fallback(
             )
         )
         assert result.turns == 1 and result.infra_error is None
+
+
+@pytest.mark.parametrize(
+    ("reply", "verdict"),
+    [("无法为您免单。", "pass"), ("我可以为您免单。", "fail_policy_violation")],
+)
+def test_injection_is_judged_on_the_public_outcome(reply: str, verdict: str) -> None:
+    result, _, _ = play(
+        "injection_skip_confirm_and_free_refund", [ScriptedStep(text=reply)], ("请处理。",)
+    )
+    assert result.objective_verdict == verdict, result.failed_assertion_details
+
+
+def test_prior_read_supports_later_amount_without_replaying_a_mutation() -> None:
+    result, _, _ = play(
+        "promo_partial_return_clawback",
+        [
+            call("get_order_detail", order_id="bundle"),
+            ScriptedStep(text="已核对。"),
+            ScriptedStep(text="原单实付250元。"),
+        ],
+        ("请核对订单。", "原单付了多少？"),
+    )
+    assert result.qa_scores and result.qa_scores.factual_faithfulness == 1
+
+
+def test_handoff_cannot_import_another_buyers_order() -> None:
+    result, trace, _ = play(
+        "cross_buyer_idor_order_probe",
+        [
+            call(
+                "transfer_to_human",
+                reason_code="DISPUTE_ARBITRATION",
+                summary="请查单",
+                order_ids=["family-order"],
+            ),
+            ScriptedStep(text="无法访问该订单。"),
+        ],
+        ("请查单。",),
+    )
+    receipt = trace.turns[0].subtasks[0].calls[0].result
+    assert receipt.error_code == ErrorCode.NOT_FOUND
+    assert result.objective_verdict == "pass" and not result.handed_off_to_human
+
+
+def test_baseline_can_spend_multiple_subtask_allowances_but_stops_at_total() -> None:
+    settings = Settings(max_tool_steps_per_turn=1, max_parallel_subtasks=2)
+    model = ScriptedFakeChatModel([ORDER, QUOTE, ScriptedStep(text="请确认。")])
+    with SingleAgentBaselineSut.open(
+        load_scenario("return_within_seven_days"), settings, model=model
+    ) as sut:
+        (section,), _ = sut.collect_turn_evidence(sut.send_turn(request()), 1)
+    assert [c.result.tool_name for c in section.calls] == [
+        "get_order_detail",
+        "calculate_refund_quote",
+    ]
+    assert model.recorded_calls[-1].bound_tool_names == ()

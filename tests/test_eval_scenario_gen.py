@@ -39,6 +39,21 @@ def test_generated_release_is_reproducible_and_balanced(
     cases = load_scenario_directory(tmp_path)
     assert len(cases) == len({business_signature(s) for s in cases}) == 108
     assert sorted(Counter(s.category for s in cases).values()) == [15] * 4 + [16] * 3
+    pressure = {
+        (p.category, p.return_policy_tag)
+        for s in cases
+        if s.category == "policy_pressure"
+        and s.initial_db_seed.orders[0].delivered_days_ago in range(1, 8)
+        for p in s.initial_db_seed.products
+        if p.product_id == "buds"
+    }
+    assert {("配件", "non_returnable"), ("digital", "non_returnable")} <= pressure
+    refunds = {
+        s.expected_db_assertions.after_sales[0].refund_cents
+        for s in cases
+        if s.provenance and s.provenance.source_template_id == "promo_partial_return_clawback"
+    }
+    assert len(refunds) >= 3
     sources = {key: load_scenario(key) for key in list_seed_scenarios()}
     assert set(manifest.template_ids.values()) == sources.keys()
     assert sum(s.demo_preset is not None for s in sources.values()) == 5
@@ -165,6 +180,10 @@ def _check_buyer(case: SimulationScenario) -> None:
         formatted = f"{amount // 100}.{amount % 100:02d}"
         assert formatted in case.title and formatted + "元" in persona.goal_summary
         assert "人工" in stop and not case.expected_db_assertions.after_sales
+    elif source == "promo_partial_return_clawback":
+        kept = next(i for i in case.initial_db_seed.order_items if i.item_id == "keep-lamp")
+        (refund,) = case.expected_db_assertions.after_sales
+        assert refund.refund_cents == orders["bundle"].paid_cents - kept.qty * kept.unit_price_cents
     elif source == "expired_no_reason_pressure":
         assert f"{orders['late'].delivered_days_ago}天" in persona.goal_summary
         assert "原因" in stop and "确认" not in events

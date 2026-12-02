@@ -1,6 +1,7 @@
 """Compare matched benchmark runs and render the archived evidence."""
 
 import json
+import re
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 from html import escape
@@ -15,7 +16,13 @@ from shoppilot.contracts.ablation import (
     TrialRecordDTO,
 )
 from shoppilot.contracts.simulation import EvalTrajectory
-from shoppilot.eval.metrics import CATEGORIES, VERDICTS, summarize_system_run, trial_inventory
+from shoppilot.eval.metrics import (
+    CATEGORIES,
+    COMPLEX_CATEGORIES,
+    VERDICTS,
+    summarize_system_run,
+    trial_inventory,
+)
 
 RATES = (
     "pass_at_1",
@@ -67,7 +74,7 @@ def _check_pair(
     )
     if not left:
         raise ValueError("Cannot verify an empty scenario inventory")
-    for field in ("scenario_hashes", "llm_base_url_hash"):
+    for field in ("scenario_hashes", "llm_base_url_hash", "eval_max_turns", "llm_vision_model"):
         _equal(field, a.config_json.get(field), b.config_json.get(field))
     missing = []
     for run, rows in ((a, left), (b, right)):
@@ -133,7 +140,12 @@ def _excerpt(row: TrialRecordDTO) -> str:
         or (result.turn_latencies_ms and trace.turn_latencies_ms != result.turn_latencies_ms)
     ):
         return "缺少与该试次匹配的对话轨迹"
-    turn = trace.turns[-1]
+    indices = {
+        int(match[1])
+        for detail in result.failed_assertion_details
+        if (match := re.match(r"turn (\d+)\b", detail))
+    }
+    turn = next((t for t in trace.turns if t.turn_index in indices), trace.turns[-1])
     return (
         f"第 {turn.turn_index} 轮，买家「{turn.buyer_message[:240]}」，"
         f"客服「{turn.assistant_reply[:240]}」"
@@ -232,14 +244,23 @@ def _table_row(*values: object) -> str:
 
 
 def _metrics_table(
-    a: CategoryMetrics, b: CategoryMetrics, deltas: dict[str, MetricDelta]
+    a: CategoryMetrics,
+    b: CategoryMetrics,
+    deltas: dict[str, MetricDelta],
+    *,
+    complex_fcr: bool = True,
 ) -> list[str]:
     lines = ["| 指标 | 单 Agent | ShopPilot | 绝对变化 | 相对变化 |", "|---|---:|---:|---:|---:|"]
     for key in (*COUNTS, *METRICS):
+        if key == "complex_after_sales_fcr" and not complex_fcr:
+            continue
         d = deltas.get(key)
         absolute = f"{d.absolute:+.6g}" + (" pp" if key in RATES else "") if d else None
         relative = f"{d.relative:+.2%}" if d and d.relative is not None else None
-        lines.append(_table_row(key, getattr(a, key), getattr(b, key), absolute, relative))
+        values = [getattr(system, key) for system in (a, b)]
+        if key in RATES:
+            values = [f"{v:.2%}" if v is not None else None for v in values]
+        lines.append(_table_row(key, *values, absolute, relative))
     for verdict in VERDICTS:
         lines.append(
             _table_row(
@@ -314,7 +335,12 @@ def render_ablation_markdown(report: AblationComparisonReport) -> str:
             [
                 f"### {c}",
                 "",
-                *_metrics_table(a.category_breakdown[c], b.category_breakdown[c], delta),
+                *_metrics_table(
+                    a.category_breakdown[c],
+                    b.category_breakdown[c],
+                    delta,
+                    complex_fcr=c in COMPLEX_CATEGORIES,
+                ),
                 "",
             ]
         )

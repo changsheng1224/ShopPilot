@@ -6,7 +6,7 @@ provenance:
   - extra-1
   - day-3
   - vip
-  dataset_version: commerce-benchmark-1
+  dataset_version: commerce-benchmark-2
 scenario_id: track_shipment_and_exchange_01
 title: 查询在途件并为另一单换货
 category: compound_goal

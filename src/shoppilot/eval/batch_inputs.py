@@ -22,6 +22,7 @@ from shoppilot.eval.scenarios import (
     load_offline_script,
     load_scenario,
 )
+from shoppilot.eval.sut import TrialMeters
 from shoppilot.services.idempotency import canonical_request_hash
 
 # Explicitly select reproducibility settings so credentials, connection URLs and local DB
@@ -139,6 +140,7 @@ class BatchInputs:
         traces_dir: Path | None,
         skip_qa: bool,
         expected_run: BatchRunRecordDTO | None = None,
+        budget_usd: float | None = None,
     ) -> Self:
         paths = [dataset / entry.name for entry in _scenario_files(dataset.iterdir())]
         cases = _read_cases(paths)
@@ -184,6 +186,16 @@ class BatchInputs:
         inputs = cls(cases, scripts, skips, version, config, sampling)
         if expected_run is not None:
             inputs.check_resume(expected_run)
+        if budget_usd is not None and not sampling.offline:
+            meters = TrialMeters(settings)
+            lanes = {"sut": meters.sut, "simulator": meters.simulator}
+            if not skip_qa and settings.eval_qa_model:
+                lanes["qa"] = meters.qa
+            missing = [name for name, meter in lanes.items() if not meter.has_unit_rates]
+            if missing:
+                raise ValueError(
+                    "Budget requires input and output USD rates for: " + ", ".join(missing)
+                )
         if not cases:
             raise ValueError(f"No scenario files in {dataset}")
         if manifest:

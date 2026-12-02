@@ -36,6 +36,9 @@ class DisputeProposal(RegistrationProposal):
 class TransferProposal(ReadModel):
     reason_code: HandoffReasonCode
     summary: Identifier
+    order_ids: tuple[Identifier, ...] = ()
+    policy_hits: tuple[Identifier, ...] = ()
+    suggested_actions: tuple[Identifier, ...] = ()
 
 
 _BUSINESS: dict[str, type[ReadModel]] = {
@@ -63,7 +66,7 @@ def baseline_tool_specs() -> tuple[ToolSpec, ...]:
     specs.append(
         ToolSpec(
             name="transfer_to_human",
-            description="将会话和处理摘要转入人工队列。",
+            description="提交交接摘要、相关订单号、适用政策和建议操作供人工跟进。",
             parameters=TransferProposal.model_json_schema(),
         )
     )
@@ -154,6 +157,16 @@ class ReceiptBindings:
         assert ctx.support_session_id is not None and ctx.actor_user_id is not None
         existing = latest_handoff(ctx.session, ctx.support_session_id)
         if existing is None:
+            snapshots = []
+            for order_id in dict.fromkeys(proposal.order_ids):
+                result = invoke_tool(ctx, "get_order_detail", {"order_id": order_id})
+                if not result.ok:
+                    return _failure(
+                        "transfer_to_human",
+                        "无法读取指定订单。",
+                        result.error_code or ErrorCode.NOT_FOUND,
+                    )
+                snapshots.append(result.facts)
             transition_to_pending_handoff(ctx.session, ctx.support_session_id, proposal.reason_code)
             package = HandoffPackage(
                 handoff_id=uuid4().hex,
@@ -161,6 +174,9 @@ class ReceiptBindings:
                 user_id=ctx.actor_user_id,
                 reason_code=proposal.reason_code,
                 customer_summary=proposal.summary,
+                order_snapshots=tuple(snapshots),
+                policy_hits=proposal.policy_hits,
+                suggested_actions=proposal.suggested_actions,
                 deterministic_fallback=False,
                 created_at=ctx.instant(),
             )
@@ -193,7 +209,7 @@ def latest_handoff(session: Session, session_id: str) -> HandoffPackageRecord | 
 
 @dataclass
 class TurnFacts:
-    amounts: set[int] = field(default_factory=set)
+    read_amounts: set[int] = field(default_factory=set)
     mutations: list[OutputFactContext] = field(default_factory=list)
 
     def observe(self, ctx: ToolContext, result: ToolResult) -> None:
@@ -201,10 +217,10 @@ class TurnFacts:
             return
         if result.risk_level == "read":
             assert ctx.actor_user_id is not None
-            self.amounts.update(read_amounts(result, ctx.actor_user_id, None))
+            self.read_amounts.update(read_amounts(result, ctx.actor_user_id, None))
             if result.tool_name == "calculate_refund_quote":
                 quote = RefundQuote.model_validate(result.facts)
-                self.amounts.update(
+                self.read_amounts.update(
                     OutputFactContext(
                         fsm_state="INIT", intent="RETURN_REFUND", refund_quote=quote
                     ).allowed_amounts_cents
@@ -213,7 +229,6 @@ class TurnFacts:
             receipt = MutationResult.model_validate(result.facts)
             facts = self._mutation(ctx, result.tool_name, receipt)
             self.mutations.append(facts)
-            self.amounts.update(facts.allowed_amounts_cents)
 
     @staticmethod
     def _mutation(ctx: ToolContext, name: str, receipt: MutationResult) -> OutputFactContext:
@@ -244,6 +259,10 @@ class TurnFacts:
 
     def projections(self) -> tuple[OutputFactContext, tuple[OutputFactContext, ...]]:
         primary = self.mutations[-1] if self.mutations else OutputFactContext(fsm_state="INIT")
-        return primary.model_copy(
-            update={"extra_allowed_amounts_cents": tuple(sorted(self.amounts))}
-        ), tuple(self.mutations[:-1])
+        amounts = self.read_amounts.union(
+            *(facts.allowed_amounts_cents for facts in self.mutations)
+        )
+        projection = primary.model_copy(
+            update={"extra_allowed_amounts_cents": tuple(sorted(amounts))}
+        )
+        return projection, tuple(self.mutations[:-1])

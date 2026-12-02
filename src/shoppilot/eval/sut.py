@@ -84,6 +84,10 @@ class UsageMeter:
         self._lock = Lock()
         self._calls = self._missing = self._input = self._output = self._ns = 0
 
+    @property
+    def has_unit_rates(self) -> bool:
+        return None not in self._rates
+
     def record(self, elapsed_ns: int, usage: TokenUsage | None) -> None:
         with self._lock:
             self._calls += 1

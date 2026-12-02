@@ -32,6 +32,12 @@ jobs:
       - name: Lint
         run: poetry run ruff check src tests
 
+      - name: Check complexity
+        run: poetry run ruff check --select C901 --config "lint.mccabe.max-complexity = 20" src tests
+
+      - name: Validate benchmark scenarios
+        run: poetry run shoppilot-cli eval validate-scenarios
+
       - name: Typecheck
         run: poetry run mypy src tests
 

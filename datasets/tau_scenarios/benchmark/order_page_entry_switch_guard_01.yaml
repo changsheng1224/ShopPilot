@@ -4,7 +4,7 @@ provenance:
   - target-paid
   - paid-20001
   - extra-2
-  dataset_version: commerce-benchmark-1
+  dataset_version: commerce-benchmark-2
 scenario_id: order_page_entry_switch_guard_01
 title: 跨订单页切换时保留原确认卡
 category: multi_order_interrupt

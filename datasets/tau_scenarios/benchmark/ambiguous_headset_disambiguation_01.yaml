@@ -5,7 +5,7 @@ provenance:
   - paid-8900
   - extra-2
   - day-7
-  dataset_version: commerce-benchmark-1
+  dataset_version: commerce-benchmark-2
 scenario_id: ambiguous_headset_disambiguation_01
 title: 两笔同名耳机订单消歧
 category: multi_order_interrupt

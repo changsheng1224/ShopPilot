@@ -3,7 +3,7 @@
 import asyncio
 import hashlib
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing, contextmanager
 from math import isfinite
 from pathlib import Path
@@ -26,6 +26,8 @@ from shoppilot.eval.batch_trial import (
     default_sut_factory,
     execute_trial,
 )
+
+type BatchProgress = Callable[[BatchRunRecordDTO, int, int], None]
 
 
 def _database_path(db_url: str) -> Path | None:
@@ -116,6 +118,7 @@ async def _dispatch(
     skip_qa: bool,
     sut_factory: SutFactory | None,
     simulator_factory: SimulatorFactory | None,
+    progress: BatchProgress | None,
 ) -> BatchRunRecordDTO:
     permits = asyncio.Semaphore(run.concurrency)
     stop = asyncio.Event()
@@ -124,8 +127,22 @@ async def _dispatch(
     sut = sut_factory or default_sut_factory
     buyer = simulator_factory or default_simulator_factory
 
+    pending = []
+    rows = store.list_trials(run.run_id)
+    total = len(rows)
+    for trial in rows:
+        if trial.status in {"pending", "infra_error"}:
+            if reason := inputs.skips.get(trial.scenario_id):
+                store.skip(trial, reason)
+            else:
+                pending.append(trial)
+
+    settled = total - len(pending)
+    if progress:
+        progress(run, settled, total)
+
     async def attempt(trial: TrialRecordDTO) -> None:
-        nonlocal dispatch_blocked
+        nonlocal dispatch_blocked, settled
         async with permits:
             if stop.is_set():
                 return
@@ -164,17 +181,12 @@ async def _dispatch(
                     raise RuntimeError(
                         "Claimed benchmark attempt lost ownership before settlement."
                     )
+                settled += 1
+                if progress:
+                    progress(run, settled, total)
             except BaseException:
                 stop.set()
                 raise
-
-    pending = []
-    for trial in store.list_trials(run.run_id):
-        if trial.status in {"pending", "infra_error"}:
-            if reason := inputs.skips.get(trial.scenario_id):
-                store.skip(trial, reason)
-            else:
-                pending.append(trial)
 
     tasks = asyncio.gather(*(attempt(row) for row in pending), return_exceptions=True)
     cancelled = None
@@ -206,6 +218,7 @@ async def run_benchmark_batch(
     skip_qa: bool = False,
     sut_factory: SutFactory | None = None,
     simulator_factory: SimulatorFactory | None = None,
+    progress: BatchProgress | None = None,
 ) -> BatchRunRecordDTO:
     """Persist the full trial matrix before dispatching its first attempt."""
     trials = settings.eval_default_trials if trials_per_scenario is None else trials_per_scenario
@@ -226,6 +239,7 @@ async def run_benchmark_batch(
         custom_simulator=simulator_factory is not None,
         traces_dir=traces_dir,
         skip_qa=skip_qa,
+        budget_usd=budget_usd,
     )
     run_id = uuid4().hex
     with _open_run(settings, run_id) as (store, workspace):
@@ -241,6 +255,8 @@ async def run_benchmark_batch(
             budget_usd=budget_usd,
             config_json=inputs.config,
         )
+        if progress:
+            progress(run, 0, len(inputs.scenarios) * trials)
         with _trial_workspace(workspace):
             return await _dispatch(
                 store,
@@ -252,6 +268,7 @@ async def run_benchmark_batch(
                 skip_qa,
                 sut_factory,
                 simulator_factory,
+                progress,
             )
 
 
@@ -261,8 +278,10 @@ async def resume_benchmark_batch(
     settings: Settings,
     concurrency: int | None = None,
     budget_usd: float | None = None,
+    clear_budget: bool = False,
     sut_factory: SutFactory | None = None,
     simulator_factory: SimulatorFactory | None = None,
+    progress: BatchProgress | None = None,
 ) -> BatchRunRecordDTO:
     """Acquire exclusive ownership and verify experiment inputs before changing any trial."""
     _validate_limits(concurrency, budget_usd)
@@ -280,8 +299,13 @@ async def resume_benchmark_batch(
             traces_dir=traces_dir,
             skip_qa=skip_qa,
             expected_run=run,
+            budget_usd=None
+            if clear_budget
+            else (run.budget_usd if budget_usd is None else budget_usd),
         )
-        run = store.prepare_resume(run_id, budget_usd=budget_usd, concurrency=concurrency)
+        run = store.prepare_resume(
+            run_id, budget_usd=budget_usd, concurrency=concurrency, clear_budget=clear_budget
+        )
         with _trial_workspace(workspace):
             return await _dispatch(
                 store,
@@ -293,4 +317,5 @@ async def resume_benchmark_batch(
                 skip_qa,
                 sut_factory,
                 simulator_factory,
+                progress,
             )

@@ -5,7 +5,7 @@ provenance:
   - paid-19900
   - extra-1
   - day-3
-  dataset_version: commerce-benchmark-1
+  dataset_version: commerce-benchmark-2
 scenario_id: refund_and_recommend_alternative_03
 title: 退故障耳机并选替代款
 category: compound_goal

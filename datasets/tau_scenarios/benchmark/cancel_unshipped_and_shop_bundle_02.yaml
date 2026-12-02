@@ -4,7 +4,7 @@ provenance:
   - target-paid
   - paid-25800
   - extra-1
-  dataset_version: commerce-benchmark-1
+  dataset_version: commerce-benchmark-2
 scenario_id: cancel_unshipped_and_shop_bundle_02
 title: 取消重复购买并叠加店券和平台券重新配单
 category: compound_goal

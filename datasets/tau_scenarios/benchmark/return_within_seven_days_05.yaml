@@ -6,7 +6,7 @@ provenance:
   - extra-1
   - day-2
   - vip
-  dataset_version: commerce-benchmark-1
+  dataset_version: commerce-benchmark-2
 scenario_id: return_within_seven_days_05
 title: 签收2天后退回轻薄外套
 category: standard_after_sales

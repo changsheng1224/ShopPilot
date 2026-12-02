@@ -338,6 +338,8 @@ def _add_eval_commands(commands: "argparse._SubParsersAction[argparse.ArgumentPa
     benchmark.add_argument("--skip-qa", action="store_true")
     resume = actions.add_parser("resume", help="Resume a persisted benchmark run.")
     resume.add_argument("run_id")
+    status = actions.add_parser("status", help="Show a persisted run and its trial counts.")
+    status.add_argument("run_id")
     compare = actions.add_parser("compare", help="Compare two complete, matched benchmark runs.")
     compare.add_argument("baseline_run_id")
     compare.add_argument("shoppilot_run_id")
@@ -345,8 +347,15 @@ def _add_eval_commands(commands: "argparse._SubParsersAction[argparse.ArgumentPa
     for action in (benchmark, resume):
         action.add_argument("--offline", action="store_true")
         action.add_argument("--concurrency", type=_positive_int)
-        action.add_argument("--budget-usd", type=_budget, help="USD budget per system run.")
-    for action in (benchmark, resume, compare):
+    benchmark.add_argument("--budget-usd", type=_budget, help="USD budget per system run.")
+    budget = resume.add_mutually_exclusive_group()
+    budget.add_argument("--budget-usd", type=_budget, help="Set the USD budget for this run.")
+    budget.add_argument(
+        "--clear-budget",
+        action="store_true",
+        help="Remove the USD limit and retain all recorded cost gaps.",
+    )
+    for action in (benchmark, resume, compare, status):
         action.add_argument("--db", type=Path, help="Benchmark control database.")
         action.add_argument("--out", type=Path, help="Also save the output to this file.")
 

@@ -94,6 +94,13 @@ def test_other_process_cannot_take_active_attempt_but_crash_releases_it(tmp_path
         with Session(engine) as session:
             row = session.scalars(select(EvalTrialRecord)).one()
             assert (row.status, row.attempt_count, row.has_unknown_cost) == ("infra_error", 1, True)
+        cleared = asyncio.run(
+            resume_benchmark_batch(
+                run_id, settings=settings, clear_budget=True, sut_factory=recovered
+            )
+        )
+        assert cleared.status == "completed" and cleared.budget_usd is None
+        assert cleared.config_json["has_unknown_cost"] is True
     finally:
         if worker.is_alive():
             worker.terminate()
@@ -150,6 +157,19 @@ def test_online_sampling_changes_require_a_new_run(tmp_path: Path) -> None:
             "llm_model": "candidate",
             "llm_temperature": 0.2,
             "eval_simulator_model": "buyer",
+        }
+    )
+    with pytest.raises(ValueError, match="rate"):
+        asyncio.run(
+            run_benchmark_batch(dataset, settings=settings, system_name="shoppilot", budget_usd=1)
+        )
+    assert not (tmp_path / "control.db").exists()
+    settings = settings.model_copy(
+        update={
+            "eval_input_cost_per_million_usd": 1.0,
+            "eval_output_cost_per_million_usd": 1.0,
+            "eval_simulator_input_cost_per_million_usd": 1.0,
+            "eval_simulator_output_cost_per_million_usd": 1.0,
         }
     )
     # A zero budget exercises the online sampling contract without sending a request.
