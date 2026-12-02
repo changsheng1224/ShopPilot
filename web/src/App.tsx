@@ -1,31 +1,19 @@
 import { useState } from "react";
 import { TopBar } from "./components/TopBar";
-import { Card, EmptyState } from "./components/ui/Primitives";
+import { BuyerPane } from "./components/buyer/BuyerPane";
+import { EmptyState } from "./components/ui/Primitives";
 import { useWorkbench } from "./state/workbenchStore";
 
 export function App() {
   const { state } = useWorkbench();
   const [tab, setTab] = useState<"trace" | "desk">("trace");
-  const { session } = state;
   const pending = state.queue.filter(item => item.ownership_state === "PENDING_HANDOFF").length;
   const unread = state.notifications.filter(item => !item.read_at).length;
   return <div className="workbench">
     <TopBar />
     {state.error && <div className="alert" role="alert">{state.error}</div>}
     <main className="panels">
-      <section className="panel buyer-pane" aria-labelledby="buyer-title">
-        <div className="pane-head"><span className="pane-marker" aria-hidden="true" /><h2 id="buyer-title">买家视图</h2></div>
-        <div className="pane-body">
-          {session ? <Card title={session.preset.title}><p>{session.preset.goal_summary}</p></Card>
-            : <EmptyState title="选择剧本开始会话">从上方选择一个演练剧本，载入对应的买家与订单。</EmptyState>}
-          {session && (state.messages.length ? <ol className="message-list" aria-label="会话记录">
-            {state.messages.map(m => <li key={m.id} className={m.role === "error" ? "message-error" : undefined}>
-              <strong>{{ buyer: "买家", ai_agent: "AI 客服", human_agent: "人工坐席", system: "系统", error: "请求失败" }[m.role]}</strong>
-              <p>{m.text}</p>
-            </li>)}
-          </ol> : <EmptyState title="等待买家发言">本次会话的买家消息与客服回复将在这里显示。</EmptyState>)}
-        </div>
-      </section>
+      <BuyerPane />
       <section className="panel telemetry-pane" aria-label="工作台透视">
         <div className="pane-head tabs" role="tablist" aria-label="工作视图">
           {(["trace", "desk"] as const).map(key => <button key={key} id={key + "-tab"} type="button" role="tab"

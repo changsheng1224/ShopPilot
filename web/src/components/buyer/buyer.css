@@ -1,0 +1,67 @@
+.buyer-conversation { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.entry-switcher { display: flex; flex-wrap: wrap; gap: 8px 16px; padding: 10px 20px; border-bottom: 1px solid var(--color-line); }
+.entry-switcher label { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 12px; color: var(--color-muted); }
+.entry-switcher select, .pending-files select { min-width: 0; max-width: 100%; border: 1px solid var(--color-line); border-radius: 5px; padding: 5px; color: var(--color-ink); background: white; }
+.buyer-history { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 18px clamp(12px, 2vw, 24px); }
+.buyer-history .card { padding: 12px 15px; }
+.buyer-history .card h3 { font-size: 15px; }
+.buyer-history .card p { margin: 4px 0 0; font-size: 13px; }
+.buyer-messages { display: grid; gap: 14px; margin-top: 18px; }
+.bubble-row { display: flex; gap: 9px; align-items: flex-start; }
+.role-buyer { flex-direction: row-reverse; }
+.avatar { display: grid; place-items: center; width: 30px; height: 30px; flex: 0 0 30px; border-radius: 9px; color: #164f4a; background: #cbe6e1; font: 600 12px var(--font-sans); }
+.role-buyer .avatar { color: white; background: var(--color-ink); }
+.role-human_agent .avatar { background: #fae5c3; color: #70480f; }
+.role-system .avatar { background: #e3e9ed; color: var(--color-muted); }
+.role-error .avatar { color: var(--color-danger); background: #fce1df; }
+.bubble-content { min-width: 0; max-width: 90%; }
+.role-label { display: block; margin-bottom: 3px; font-size: 11px; color: var(--color-muted); }
+.role-buyer .role-label { text-align: right; }
+.bubble { margin: 0; padding: 8px 12px; border-radius: 0 9px 9px 9px; background: #eff4f5; font-size: 14px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+.role-buyer .bubble { background: #e1f2ed; border-radius: 9px 0 9px 9px; }
+.role-error .bubble, .field-error { color: var(--color-danger); }
+.sent-image { max-width: 130px; max-height: 100px; object-fit: contain; margin-top: 5px; }
+.ownership-notice, .buyer-notices, .stock-notice { margin-top: 12px; padding: 10px 13px; border-radius: 5px; color: var(--color-pending); background: #fff3df; font-size: 13px; }
+.buyer-notices { background: #e9f2fc; color: var(--color-ink); }
+.buyer-notices article + article { border-top: 1px solid var(--color-line); margin-top: 8px; padding-top: 8px; }
+.buyer-notices h3, .choice-card h3, .quote-heading h3, .checkout-dialog h3 { font-weight: 650; }
+.buyer-link, .prompt-picker button { text-align: left; color: var(--color-active); }
+.buyer-link { text-decoration: underline; margin-top: 4px; }
+.choice-card { margin: 12px 0 0; }
+.choice-card button { display: grid; grid-template-columns: minmax(0, 1fr) auto; width: 100%; text-align: left; margin: 6px 0; padding: 8px 12px; gap: 3px 8px; border: 1px solid var(--color-line); border-radius: 5px; }
+.choice-card button:hover { border-color: var(--color-active); }
+.choice-card span, .choice-card code, .choice-card b { font-size: 12px; }
+.checkout-card, .checkout-dialog { border: 1px solid var(--color-line); border-radius: 8px; padding: 16px; background: white; overflow-wrap: anywhere; }
+.checkout-card { margin-top: 8px; }
+.quote-heading, .quote-items li, .quote-prices div, .composer-actions, .dialog-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.quote-heading span, .draft-id, .quote-items small, .quote-notice, .quote-boundary { color: var(--color-muted); font-size: 12px; }
+.quote-items small { display: block; }
+.quote-items, .quote-prices { margin: 9px 0; }
+.quote-items li { padding: 7px 0; border-bottom: 1px dashed var(--color-line); }
+.quote-prices div { font-size: 13px; padding: 2px 0; }
+.quote-prices dd, .quote-items b { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.quote-prices .payable { font-weight: 700; color: var(--color-active); font-size: 17px; border-top: 1px solid var(--color-line); margin-top: 6px; padding-top: 8px; }
+.buyer-primary { background: var(--color-active); color: white; border-radius: 5px; padding: 7px 16px; font-size: 14px; font-weight: 600; }
+.checkout-card > .buyer-primary, .receipt { margin-top: 8px; }
+.receipt { color: var(--color-active); font-size: 13px; font-weight: 600; }
+.checkout-dialog { position: fixed; margin: auto; width: min(440px, 92vw); max-height: 84dvh; color: var(--color-ink); overflow: auto; }
+.checkout-dialog::backdrop { background: rgb(22 42 58 / 46%); }
+.dialog-actions { justify-content: flex-end; margin-top: 12px; }
+.buyer-composer { flex: none; max-height: 49%; overflow: auto; border-top: 1px solid var(--color-line); padding: 10px clamp(12px, 2vw, 24px) 14px; }
+.prompt-picker { font-size: 12px; color: var(--color-muted); margin-bottom: 7px; }
+.prompt-picker summary { width: fit-content; cursor: pointer; }
+.prompt-picker button { display: block; padding: 4px 0; }
+.buyer-composer textarea { display: block; resize: vertical; width: 100%; min-height: 42px; max-height: 130px; border: 1px solid #a9c1c3; border-radius: 6px; padding: 7px 10px; background: #fbfdfc; }
+.composer-actions { margin-top: 7px; }
+.attach-button, .pending-files button { font-size: 13px; color: var(--color-active); }
+.pending-files li { display: flex; align-items: center; gap: 8px; margin: 4px 0 8px; font-size: 12px; }
+.pending-files span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pending-files img { width: 36px; height: 36px; object-fit: cover; border-radius: 3px; }
+.field-error { font-size: 12px; }
+@media (max-width: 640px) {
+  .workbench:has(.buyer-conversation) { height: auto; min-height: 100dvh; }
+  .panels:has(.buyer-conversation) { grid-template-rows: minmax(500px, 72dvh) minmax(220px, 35dvh); }
+}
+
+.refresh-buyer { margin-left: auto; color: var(--color-active); font-size: 12px; }
+.buyer-conversation > .ownership-notice { margin: 6px 14px 0; }

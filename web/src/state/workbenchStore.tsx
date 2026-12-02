@@ -8,6 +8,8 @@ export interface Message {
   id: string;
   role: w.MessageSender | "error";
   text: string;
+  attachments?: w.WorkbenchAttachment[];
+  drafts?: w.CheckoutDraft[];
 }
 interface LiveState {
   history: w.SessionMessagesResponse;
@@ -45,9 +47,17 @@ type Action =
   | { type: "reset"; preset: w.DemoPresetId }
   | { type: "ready"; data: w.DemoResetResponse }
   | { type: "failure"; message: string }
-  | { type: "start"; session: string; id: string; message: string }
+  | { type: "wake"; session: string; nextId: string }
+  | { type: "start"; session: string; id: string; message: string; attachments?: w.WorkbenchAttachment[] }
   | { type: "event"; session: string; frame: w.WorkbenchEvent }
   | { type: "live"; session: string; data: Partial<LiveState>; error?: string };
+
+function tokenSender(ownership: w.OwnershipState, events: readonly w.WorkbenchEvent[]): "ai_agent" | "system" {
+  // The ownership gate returns its waiting message without running a supervisor turn.
+  if (ownership !== "PENDING_HANDOFF" && ownership !== "HUMAN_OWNED") return "ai_agent";
+  const ran = events.some(e => e.event === "guardrail_decision" || e.event === "handoff_triggered" || e.event === "tool_call_result");
+  return ran ? "ai_agent" : "system";
+}
 
 function applyFrame(state: WorkbenchState, frame: w.WorkbenchEvent): WorkbenchState {
   if (!state.currentReply) return state;
@@ -55,11 +65,17 @@ function applyFrame(state: WorkbenchState, frame: w.WorkbenchEvent): WorkbenchSt
   const next = { ...state, events: [...state.events, frame] };
   const freshOwnership = state.ownershipVersion === state.turnVersion;
   switch (frame.event) {
+    case "checkout_draft":
     case "token": {
-      const last = state.messages.find(m => m.id === state.currentReply);
-      next.messages = last
-        ? state.messages.map(m => m === last ? { ...m, text: m.text + frame.data.text } : m)
-        : [...state.messages, { id: state.currentReply, role: "ai_agent", text: frame.data.text }];
+      const reply = state.messages.find(m => m.id === state.currentReply);
+      const message: Message = reply ?? {
+        id: state.currentReply, text: "",
+        role: tokenSender(state.ownership, state.events),
+      };
+      const updated = frame.event === "token"
+        ? { ...message, text: message.text + frame.data.text }
+        : { ...message, drafts: [...(message.drafts ?? []), frame.data.draft] };
+      next.messages = reply ? state.messages.map(m => m === reply ? updated : m) : [...state.messages, updated];
       break;
     }
     case "db_diff_snapshot":
@@ -71,10 +87,13 @@ function applyFrame(state: WorkbenchState, frame: w.WorkbenchEvent): WorkbenchSt
         next.ownership = frame.data.ownership_state;
       }
       break;
-    case "done":
+    case "done": {
+      const role = tokenSender(frame.data.ownership_state, state.events);
+      next.messages = state.messages.map(m => m.id === state.currentReply && m.role !== role ? { ...m, role } : m);
       if (freshOwnership) next.ownership = frame.data.ownership_state;
       next.currentReply = null;
       break;
+    }
     case "error":
       next.messages = [...state.messages, { id: state.currentReply + "-error", role: "error", text: frame.data.message }];
       next.error = frame.data.message;
@@ -100,9 +119,17 @@ export function workbenchReducer(state: WorkbenchState, action: Action): Workben
         : state.messages;
       return { ...state, pending: null, loadingCatalog: false, currentReply: null, messages, error: action.message };
     }
+    case "wake": {
+      if (!state.session) return state;
+      return {
+        ...initialState, loadingCatalog: false, catalog: state.catalog,
+        session: { ...state.session, session_id: action.nextId },
+        snapshot: state.snapshot, queue: state.queue, notifications: state.notifications,
+      };
+    }
     case "start": return {
       ...state, currentReply: action.id, events: [], turnVersion: state.ownershipVersion, error: null,
-      messages: [...state.messages, { id: action.id + "-buyer", role: "buyer", text: action.message }],
+      messages: [...state.messages, { id: action.id + "-buyer", role: "buyer", text: action.message, attachments: action.attachments }],
     };
     case "event": return applyFrame(state, action.frame);
     case "live": {
@@ -194,8 +221,7 @@ function useWorkbenchController(api: WorkbenchApi) {
     }
   }
 
-  async function syncLiveState() {
-    const session = state.session;
+  async function syncSession(session: WorkbenchState["session"]) {
     if (!session || resetting.current) return;
     syncing.current?.abort();
     const request = new AbortController();
@@ -220,14 +246,14 @@ function useWorkbenchController(api: WorkbenchApi) {
     });
   }
 
-  async function send(message: string, options: Omit<w.StreamRequest, "session_id" | "user_id" | "message"> = {}) {
-    const session = state.session;
-    if (!session || !message.trim() || resetting.current || sending.current) return;
+  type SendOptions = Omit<w.StreamRequest, "session_id" | "user_id" | "message">;
+
+  async function sendTurn(session: NonNullable<WorkbenchState["session"]>, message: string, options: SendOptions) {
     sending.current = true;
     syncing.current?.abort();
     const { signal } = scope.current;
     const id = session.session_id;
-    dispatch({ type: "start", session: id, id: crypto.randomUUID(), message });
+    dispatch({ type: "start", session: id, id: crypto.randomUUID(), message, attachments: options.attachments });
     try {
       for await (const frame of api.stream({ ...options, session_id: id, user_id: session.preset.buyer_user_id, message }, signal)) {
         if (signal.aborted) return;
@@ -235,16 +261,36 @@ function useWorkbenchController(api: WorkbenchApi) {
         if (frame.event === "db_diff_snapshot") syncing.current?.abort();
         dispatch({ type: "event", session: id, frame });
       }
-      if (!signal.aborted) await syncLiveState();
     } catch (error) {
       if (!signal.aborted) dispatch({ type: "failure", message: describe(error) });
+      return;
     } finally {
       if (!signal.aborted) sending.current = false;
     }
+    if (!signal.aborted) await syncSession(session);
+  }
+
+  function send(message: string, options: SendOptions = {}) {
+    if (!state.session || !message.trim() || resetting.current || sending.current) return Promise.resolve();
+    return sendTurn(state.session, message, options);
+  }
+
+  function wakeFromNotification(note: w.TaskNotificationDTO) {
+    const session = state.session;
+    if (!session || sending.current || resetting.current || note.read_at ||
+        note.audience !== "buyer" || note.user_id !== session.preset.buyer_user_id) return;
+    scope.current.abort();
+    syncing.current?.abort();
+    scope.current = new AbortController();
+    const nextId = crypto.randomUUID();
+    dispatch({ type: "wake", session: session.session_id, nextId });
+    return sendTurn({ ...session, session_id: nextId }, "请继续办理这条通知对应的事项。", {
+      wakeup_notification_id: note.notification_id,
+    });
   }
 
   const turn = useMemo(() => projectTurn(state.events), [state.events]);
-  return { state, turn, api, reset, send, syncLiveState, reloadCatalog: () => setCatalogAttempt(n => n + 1) };
+  return { state, turn, api, reset, send, wakeFromNotification, syncLiveState: () => syncSession(state.session), reloadCatalog: () => setCatalogAttempt(n => n + 1) };
 }
 const Store = createContext<ReturnType<typeof useWorkbenchController> | null>(null);
 
