@@ -11,3 +11,4 @@ __pycache__/
 *.db-wal
 dist/
 build/
+web/node_modules/
