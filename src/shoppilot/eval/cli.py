@@ -7,7 +7,6 @@ import sqlite3
 import sys
 from functools import partial
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 import yaml
 from alembic.util.exc import CommandError
@@ -16,6 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from shoppilot.config import Settings
 from shoppilot.contracts.errors import ShopPilotDomainError
 from shoppilot.contracts.simulation import EvalTrajectory, ScenarioEvalResult, SimulationScenario
+from shoppilot.eval.artifacts import write_json
 from shoppilot.eval.runner import run_scenario
 from shoppilot.eval.scenarios import (
     DatasetValidation,
@@ -30,19 +30,8 @@ from shoppilot.eval.simulator import LlmUserSimulator, ScriptedUserSimulator, Us
 from shoppilot.eval.sut import EvidenceCollectionError, ShopPilotSut
 
 
-def _write_json(path: Path, payload: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(dir=path.parent, delete=False) as file:
-        temporary = Path(file.name)
-    try:
-        temporary.write_text(payload + "\n", encoding="utf-8")
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
 def _save_trace(directory: Path, trace: EvalTrajectory) -> None:
-    _write_json(directory / f"{trace.scenario_id}.json", trace.model_dump_json())
+    write_json(directory / f"{trace.scenario_id}.json", trace.model_dump_json())
 
 
 def _run_one(
@@ -108,7 +97,7 @@ def _run(args: argparse.Namespace) -> int:
     else:
         payload = results[0].model_dump_json()
     if args.out is not None:
-        _write_json(args.out, payload)
+        write_json(args.out, payload)
     print(payload)
     return int(not results or any(r.objective_verdict != "pass" for r in results))
 

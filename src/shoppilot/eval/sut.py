@@ -61,6 +61,7 @@ class UsageSummary:
     known_tokens: TokenUsage
     missing_usage_calls: int
     known_cost_usd: float | None
+    missing_rate: bool = False
 
     @property
     def tokens(self) -> TokenUsage | None:
@@ -68,7 +69,7 @@ class UsageSummary:
 
     @property
     def cost_usd(self) -> float | None:
-        return None if self.missing_usage_calls else self.known_cost_usd
+        return None if self.missing_usage_calls or self.missing_rate else self.known_cost_usd
 
 
 type UnitRates = tuple[float | None, float | None]
@@ -100,9 +101,16 @@ class UsageMeter:
             cost: float | None = None
             if not self._calls:
                 cost = 0.0
-            elif in_rate is not None and out_rate is not None:
-                cost = (self._input * in_rate + self._output * out_rate) / 1_000_000
-            return UsageSummary(self._calls, self._ns / 1_000_000, tokens, self._missing, cost)
+            elif in_rate is not None or out_rate is not None:
+                cost = (self._input * (in_rate or 0) + self._output * (out_rate or 0)) / 1_000_000
+            return UsageSummary(
+                self._calls,
+                self._ns / 1_000_000,
+                tokens,
+                self._missing,
+                cost,
+                missing_rate=bool(self._calls and (in_rate is None or out_rate is None)),
+            )
 
 
 class TrialMeters:

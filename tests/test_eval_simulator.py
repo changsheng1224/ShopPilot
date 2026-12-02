@@ -238,6 +238,11 @@ def test_mixed_usage_and_bound_models_share_only_their_lane() -> None:
     missing_price = TrialMeters(Settings()).qa
     MeteredChatModel(RecordingModel([reply]), missing_price).invoke([])
     assert missing_price.summary().tokens == known and missing_price.summary().cost_usd is None
+    partial_price = TrialMeters(Settings(eval_input_cost_per_million_usd=2)).sut
+    MeteredChatModel(RecordingModel([reply]), partial_price).invoke([])
+    partial = partial_price.summary()
+    assert partial.known_cost_usd == pytest.approx(100 / 1_000_000)
+    assert partial.tokens == known and partial.cost_usd is None
 
 
 def test_online_vision_evidence_and_usage_reach_only_sut() -> None:

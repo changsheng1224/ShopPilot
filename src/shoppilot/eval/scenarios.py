@@ -124,13 +124,14 @@ def list_scripted_scenarios() -> set[str]:
 
 
 def load_offline_script(
-    scenario_id: str, *, scenario: SimulationScenario | None = None
+    scenario_id: str, *, scenario: SimulationScenario | None = None, directory: Path | None = None
 ) -> OfflineScript:
     if not scenario_id or scenario_id != Path(scenario_id).name or Path(scenario_id).suffix:
         raise ValueError("Expected a scenario ID.")
-    path = _seed_directory().joinpath("offline_scripts", f"{scenario_id}.json")
+    root = directory if directory is not None else _seed_directory()
+    path = root.joinpath("offline_scripts", f"{scenario_id}.json")
     script = OfflineScript.model_validate_json(path.read_text(encoding="utf-8-sig"))
-    scenario = scenario or load_scenario(scenario_id)
+    scenario = scenario or _read_scenario(root.joinpath(f"{scenario_id}.yaml"))
     if (
         script.scenario_id != scenario.scenario_id
         or len(script.buyer_messages) > scenario.max_turns
