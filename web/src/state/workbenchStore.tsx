@@ -2,6 +2,7 @@ import {
   createContext, useContext, useEffect, useMemo, useReducer, useRef, useState, type ReactNode,
 } from "react";
 import { createApi, type WorkbenchApi } from "../lib/api";
+import { diffSnapshots } from "../lib/snapshotDiff";
 import type * as w from "../types/workbench";
 
 export interface Message {
@@ -28,6 +29,7 @@ export interface WorkbenchState {
   handoffId: string | null;
   messages: Message[];
   events: w.WorkbenchEvent[];
+  refreshDiff: w.SnapshotDiff | null;
   snapshot: w.Snapshot;
   queue: w.DeskQueueItem[];
   notifications: w.TaskNotificationDTO[];
@@ -38,7 +40,7 @@ export interface WorkbenchState {
 export const initialState: WorkbenchState = {
   catalog: [], loadingCatalog: true, pending: null, session: null,
   ownership: "AI_ACTIVE", ownershipVersion: 1, assignedHumanId: null, handoffId: null,
-  messages: [], events: [], snapshot: {}, queue: [], notifications: [],
+  messages: [], events: [], snapshot: {}, refreshDiff: null, queue: [], notifications: [],
   currentReply: null, turnVersion: 1, error: null,
 };
 
@@ -80,6 +82,7 @@ function applyFrame(state: WorkbenchState, frame: w.WorkbenchEvent): WorkbenchSt
     }
     case "db_diff_snapshot":
       next.snapshot = frame.data.snapshot;
+      next.refreshDiff = null;
       break;
     case "handoff_triggered":
       if (freshOwnership) {
@@ -149,6 +152,7 @@ export function workbenchReducer(state: WorkbenchState, action: Action): Workben
       };
       return {
         ...state, ...ownership, queue: queue ?? state.queue, notifications: notifications ?? state.notifications,
+        refreshDiff: snapshot ? diffSnapshots(state.snapshot, snapshot) : state.refreshDiff,
         snapshot: snapshot ?? state.snapshot, messages: [...state.messages, ...remote], error: action.error ?? null,
       };
     }

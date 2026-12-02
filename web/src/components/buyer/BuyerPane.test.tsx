@@ -175,7 +175,7 @@ it("shows the verified alternatives from a failed sales draft without offering c
     result: { ok: false, tool_name: "prepare_checkout_draft", error_code: "INSUFFICIENT_STOCK", risk_level: "read",
       facts: { out_of_stock_items: [shortage] } } } }]);
   await act(async () => sendText("要蓝色"));
-  expect(screen.getByText(/珍珠白/)).toHaveTextContent("white");
+  expect(within(screen.getByRole("region", { name: "买家视图" })).getByText(/珍珠白/)).toHaveTextContent("white");
   expect(screen.queryByRole("button", { name: "买家确认下单支付" })).not.toBeInTheDocument();
 });
 

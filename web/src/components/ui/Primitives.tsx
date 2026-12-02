@@ -1,7 +1,8 @@
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 
 export function Card({ title, children }: { title: string; children: ReactNode }) {
-  return <section className="card"><h3>{title}</h3>{children}</section>;
+  const titleId = useId();
+  return <section className="card" aria-labelledby={titleId}><h3 id={titleId}>{title}</h3>{children}</section>;
 }
 
 export function StatusBadge({ children, tone = "neutral" }: {

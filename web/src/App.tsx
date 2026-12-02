@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { TopBar } from "./components/TopBar";
 import { BuyerPane } from "./components/buyer/BuyerPane";
+import { InspectorPane } from "./components/inspector/InspectorPane";
 import { EmptyState } from "./components/ui/Primitives";
 import { useWorkbench } from "./state/workbenchStore";
 
@@ -30,9 +31,7 @@ export function App() {
           </button>)}
         </div>
         <div className="pane-body" id="workspace-view" role="tabpanel" aria-labelledby={tab + "-tab"}>
-          {tab === "trace" ? <EmptyState variant="trace" title="等待运行轨迹">
-            对话开始后，可查看本轮工具调用、护栏决策与数据库变更。
-          </EmptyState> : <EmptyState variant="desk" title={pending || unread ? "坐席队列与通知" : "暂无待办"}>
+          {tab === "trace" ? <InspectorPane /> : <EmptyState variant="desk" title={pending || unread ? "坐席队列与通知" : "暂无待办"}>
             {pending || unread ? `待处理交接 ${pending} 项，未读通知 ${unread} 条。` : "需要人工接管的会话和买家通知将在这里汇集。"}
           </EmptyState>}
         </div>
