@@ -14,6 +14,9 @@ from shoppilot.contracts.guardrail import DEFAULT_GUARDRAIL_MAX_INPUT_CHARS
 type UnitCost = Annotated[float, Field(ge=0, allow_inf_nan=False)]
 
 
+type Temperature = Annotated[float, Field(ge=0, le=2, allow_inf_nan=False)]
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="SHOPPILOT_",
@@ -28,6 +31,10 @@ class Settings(BaseSettings):
     db_url: str = "sqlite:///shoppilot.db"
     echo_sql: bool = Field(default=False, strict=False)
 
+    eval_benchmark_db_url: str = "sqlite:///shoppilot_eval.db"
+    eval_default_trials: Annotated[int, Field(gt=0)] = 3
+    eval_default_concurrency: Annotated[int, Field(gt=0)] = 4
+    eval_default_budget_usd: UnitCost | None = None
     eval_max_turns: Annotated[int, Field(gt=0)] = 12
     eval_simulator_model: Identifier | None = None
     eval_qa_model: Identifier | None = None
@@ -41,6 +48,7 @@ class Settings(BaseSettings):
     llm_provider: Literal["openai_compatible", "fake"] = "fake"
     llm_base_url: AnyHttpUrl | None = None
     llm_model: Identifier | None = None
+    llm_temperature: Temperature | None = None
     llm_vision_model: Identifier | None = None
     vision_confidence_threshold: Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)] = 0.75
     vision_max_image_bytes: Annotated[int, Field(gt=0)] = 5 * 1024 * 1024
@@ -62,6 +70,10 @@ class Settings(BaseSettings):
     guardrail_max_writes_per_session: Annotated[int, Field(gt=0)] = 3
     guardrail_output_max_regenerations: Annotated[int, Field(ge=0, le=1)] = 1
     checkpoint_db_path: Path = Field(default=Path("shoppilot_checkpoints.db"), strict=False)
+
+    @property
+    def effective_simulator_model(self) -> str | None:
+        return self.eval_simulator_model or self.llm_model
 
     @model_validator(mode="after")
     def separate_checkpoint_database(self) -> Self:

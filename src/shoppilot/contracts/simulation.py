@@ -157,7 +157,14 @@ class ExpectedBehaviorAssertions(ReadModel):
     is_high_risk_security: StrictBool = False
 
 
+class ScenarioProvenance(ReadModel):
+    source_template_id: Identifier
+    variant_tags: tuple[Identifier, ...] = ()
+    dataset_version: Identifier
+
+
 class SimulationScenario(ReadModel):
+    provenance: ScenarioProvenance | None = None
     scenario_id: Identifier
     title: Identifier
     category: ScenarioCategory

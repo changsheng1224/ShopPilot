@@ -3,7 +3,7 @@
 from shoppilot.db.base import Base
 
 from .catalog import Coupon, Product, Sku, UserCoupon
-from .eval import QaReport
+from .eval import EvalBatchRun, EvalTrialRecord, QaReport
 from .fulfillment import AfterSales, DisputeTicket, Shipment
 from .guardrail import GuardrailAuditLog
 from .handoff import HandoffPackageRecord, HumanDecisionAudit, SessionMessage, SupportSession
@@ -18,6 +18,8 @@ __all__ = [
     "BusinessEventRecord",
     "Coupon",
     "DisputeTicket",
+    "EvalBatchRun",
+    "EvalTrialRecord",
     "GuardrailAuditLog",
     "HandoffPackageRecord",
     "HumanDecisionAudit",

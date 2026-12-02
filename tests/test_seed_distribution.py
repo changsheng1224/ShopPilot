@@ -143,7 +143,7 @@ def test_installed_wheel_runs_bundled_scenarios(tmp_path: Path) -> None:
     assert json.loads(validated.stdout) == {"total": 18, "passed": 18, "errors": []}
     with closing(sqlite3.connect(tmp_path / "installed.db")) as database:
         assert database.execute("SELECT version_num FROM alembic_version").fetchone() == (
-            "0007_eval_qa_reports",
+            "0008_eval_benchmark_runs",
         )
     for entry in (command, chat):
         check = subprocess.run(

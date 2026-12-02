@@ -67,7 +67,7 @@ class LlmUserSimulator:
         self, settings: Settings, meter: UsageMeter, *, model: ChatModelProtocol | None = None
     ) -> None:
         if model is None:
-            name = settings.eval_simulator_model or settings.llm_model
+            name = settings.effective_simulator_model
             model = create_chat_model(settings.model_copy(update={"llm_model": name}))
         self._model = MeteredChatModel(model, meter).bind_tools(())
         self._history: list[BaseMessage] = []

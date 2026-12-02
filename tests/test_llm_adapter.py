@@ -57,6 +57,7 @@ def test_openai_requests_and_normalized_replies() -> None:
         assert request.extensions["timeout"]["read"] == 4.5
         payload = json.loads(request.content)
         assert payload["model"] == "shop-model"
+        assert payload["temperature"] == 0.35
         if "tools" in payload:
             assert "response_format" not in payload
             tools = payload["tools"]
@@ -105,7 +106,7 @@ def test_openai_requests_and_normalized_replies() -> None:
         patch("shoppilot.llm.provider.ChatOpenAI", wraps=ChatOpenAI) as constructor,
     ):
         constructor.side_effect = lambda **kwargs: ChatOpenAI(http_client=client, **kwargs)
-        model = create_chat_model(endpoint())
+        model = create_chat_model(endpoint().model_copy(update={"llm_temperature": 0.35}))
         assert constructor.call_args.kwargs["max_retries"] == 1
         lookup = model.bind_tools([STOCK, ORDER])
         reply = lookup.invoke([("user", "查订单")])
