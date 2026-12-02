@@ -114,8 +114,11 @@ class LlmUserSimulator:
 
 
 class SimulationInterrupted(RuntimeError):
-    def __init__(self, origin: str, turns: list[TurnRecord], error: Exception) -> None:
+    def __init__(
+        self, origin: str, session_id: str, turns: list[TurnRecord], error: Exception
+    ) -> None:
         super().__init__(f"{origin}: {type(error).__name__}")
+        self.session_id = session_id
         self.turns = tuple(turns)
 
 
@@ -146,7 +149,7 @@ def run_simulation_loop(
                 )
             except Exception as exc:
                 # The simulator is an external participant. Its failures invalidate this trial.
-                raise SimulationInterrupted("buyer", turns, exc) from exc
+                raise SimulationInterrupted("buyer", session_id, turns, exc) from exc
             if message is None:
                 break
         else:
@@ -170,11 +173,11 @@ def run_simulation_loop(
         try:
             response = sut.send_turn(request)
         except (ConnectionError, TimeoutError) as exc:
-            raise SimulationInterrupted("sut", turns, exc) from exc
+            raise SimulationInterrupted("sut", session_id, turns, exc) from exc
         except ShopPilotDomainError as exc:
             if exc.error_code != ErrorCode.LLM_UNAVAILABLE:
                 raise
-            raise SimulationInterrupted("sut", turns, exc) from exc
+            raise SimulationInterrupted("sut", session_id, turns, exc) from exc
         elapsed = (perf_counter_ns() - start) / 1_000_000
         subtasks = turn_evidence(response, index)
         trace = response.supervisor_trace
@@ -201,11 +204,17 @@ def run_simulation_loop(
             probe = persona.post_handoff_probe
             if probe is None:
                 break
+    return collect_trajectory(sut, scenario.scenario_id, session_id, tuple(turns))
+
+
+def collect_trajectory(
+    sut: SystemUnderTest, scenario_id: str, session_id: str, turns: tuple[TurnRecord, ...]
+) -> EvalTrajectory:
     with sut.session_factory() as session:
         return EvalTrajectory(
-            scenario_id=scenario.scenario_id,
+            scenario_id=scenario_id,
             session_id=session_id,
-            turns=tuple(turns),
+            turns=turns,
             final_snapshot=export_db_snapshot(session),
             audit_log_ids=tuple(
                 str(a.audit_id) for a in list_guardrail_audits(session, session_id=session_id)

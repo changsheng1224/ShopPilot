@@ -1,6 +1,7 @@
 """Run one isolated trial and persist its independent post-conversation review."""
 
 import asyncio
+from collections.abc import Callable
 
 from shoppilot.config import Settings
 from shoppilot.contracts.simulation import (
@@ -16,6 +17,7 @@ from shoppilot.eval.qa_agent import review_trajectory
 from shoppilot.eval.simulator import (
     SimulationInterrupted,
     UserSimulatorProtocol,
+    collect_trajectory,
     run_simulation_loop,
 )
 from shoppilot.eval.sut import MeteredChatModel, ShopPilotSut
@@ -69,6 +71,7 @@ async def run_scenario(
     max_turns: int | None = None,
     qa_model: ChatModelProtocol | None = None,
     skip_qa: bool = False,
+    record_trajectory: Callable[[EvalTrajectory], None] | None = None,
 ) -> ScenarioEvalResult:
     """Use the supplied trial's isolated storage and meters for its entire lifetime."""
     objective, report, error = None, None, None
@@ -83,8 +86,12 @@ async def run_scenario(
         )
     except SimulationInterrupted as exc:
         turns, error = exc.turns, str(exc)
+        if record_trajectory is not None:
+            record_trajectory(collect_trajectory(sut, scenario.scenario_id, exc.session_id, turns))
     else:
         turns = trajectory.turns
+        if record_trajectory is not None:
+            record_trajectory(trajectory)
         objective, report = await asyncio.to_thread(
             _finish_trial, scenario, trajectory, sut, settings, qa_model, trial_index, skip_qa
         )

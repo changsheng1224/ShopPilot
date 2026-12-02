@@ -55,17 +55,29 @@ def _read_scenario(path: Traversable) -> SimulationScenario:
     return SimulationScenario.model_validate(yaml.safe_load(path.read_text(encoding="utf-8-sig")))
 
 
+def _scenario_files(entries: Iterable[Traversable]) -> list[Traversable]:
+    return sorted(
+        (
+            p
+            for p in entries
+            if p.is_file() and Path(p.name).suffix.lower() in {".yaml", ".yml", ".json"}
+        ),
+        key=lambda p: p.name,
+    )
+
+
+def _catalog_entry(path: Traversable, seen: set[str], *, builtin: bool) -> SimulationScenario:
+    scenario = _read_scenario(path)
+    key = scenario.scenario_id
+    if key in seen or (builtin and key != Path(path.name).stem):
+        raise ValueError(f"{path.name}: duplicate or inconsistent scenario_id {key}")
+    seen.add(key)
+    return scenario
+
+
 def _catalog(entries: Iterable[Traversable], *, builtin: bool) -> tuple[SimulationScenario, ...]:
-    scenarios = {}
-    for path in sorted(entries, key=lambda p: p.name):
-        if not path.is_file() or Path(path.name).suffix.lower() not in {".yaml", ".yml", ".json"}:
-            continue
-        scenario = _read_scenario(path)
-        key = scenario.scenario_id
-        if key in scenarios or (builtin and key != Path(path.name).stem):
-            raise ValueError(f"{path.name}: duplicate or inconsistent scenario_id {key}")
-        scenarios[key] = scenario
-    return tuple(scenarios.values())
+    seen: set[str] = set()
+    return tuple(_catalog_entry(p, seen, builtin=builtin) for p in _scenario_files(entries))
 
 
 def list_seed_scenarios() -> tuple[str, ...]:
@@ -84,6 +96,13 @@ def load_scenario(scenario_id_or_path: str | Path) -> SimulationScenario:
     if scenario.scenario_id != scenario_id_or_path:
         raise ValueError(f"{path.name}: inconsistent scenario_id {scenario.scenario_id}")
     return scenario
+
+
+def list_scripted_scenarios() -> set[str]:
+    directory = _seed_directory().joinpath("offline_scripts")
+    return {
+        Path(p.name).stem for p in directory.iterdir() if p.is_file() and p.name.endswith(".json")
+    }
 
 
 def load_offline_script(scenario_id: str) -> OfflineScript:
@@ -314,3 +333,28 @@ def validate_scenario_consistency(scenario: SimulationScenario) -> list[str]:
         finally:
             engine.dispose()
     return [f"{scenario.scenario_id}: {error}" for error in errors]
+
+
+class DatasetValidation(ReadModel):
+    total: int
+    passed: int
+    errors: tuple[str, ...]
+
+
+def validate_dataset(directory: Path | None = None) -> DatasetValidation:
+    root = _seed_directory() if directory is None else directory
+    entries = _scenario_files(root.iterdir())
+    seen: set[str] = set()
+    errors: list[str] = []
+    passed = 0
+    for path in entries:
+        try:
+            scenario = _catalog_entry(path, seen, builtin=directory is None)
+            failures = validate_scenario_consistency(scenario)
+        except (ValueError, yaml.YAMLError, OSError) as exc:
+            failures = [f"{path.name}: {exc}"]
+        errors.extend(failures)
+        passed += int(not failures)
+    if not entries:
+        errors.append("No scenario files found.")
+    return DatasetValidation(total=len(entries), passed=passed, errors=tuple(errors))

@@ -284,6 +284,34 @@ def entry_context_from(
         raise ValueError("入口类型与标识不一致。") from None
 
 
+def _positive_turns(value: str) -> int:
+    turns = int(value)
+    if turns <= 0:
+        raise argparse.ArgumentTypeError("max-turns must be positive")
+    return turns
+
+
+def _add_eval_commands(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    group = commands.add_parser("eval", help="Validate or run simulation scenarios.")
+    actions = group.add_subparsers(dest="eval_action", required=True)
+    validate = actions.add_parser("validate", help="Validate and seed every scenario.")
+    validate.add_argument(
+        "--dataset", type=Path, help="Scenario directory (default: bundled seeds)."
+    )
+    run = actions.add_parser("run", help="Evaluate a single scenario or the entire catalog.")
+    target = run.add_mutually_exclusive_group(required=True)
+    target.add_argument("--scenario", metavar="ID")
+    target.add_argument("--all", action="store_true")
+    run.add_argument(
+        "--offline", action="store_true", help="Use bundled buyer, agent and vision fixtures."
+    )
+    run.add_argument("--skip-qa", action="store_true")
+    run.add_argument("--max-turns", type=_positive_turns)
+    run.add_argument(
+        "--out", type=Path, help="Save the report and adjacent per-scenario .traces directory."
+    )
+
+
 def _add_drill_commands(
     commands: "argparse._SubParsersAction[argparse.ArgumentParser]",
 ) -> None:
@@ -396,8 +424,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Attach a local JPEG, PNG or WebP to the first message (repeatable).",
     )
     chat.add_argument("--debug-fsm", action="store_true")
+    _add_eval_commands(commands)
     _add_drill_commands(commands)
     args = parser.parse_args(argv)
+    if args.command == "eval":
+        from shoppilot.eval.cli import eval_command
+
+        return eval_command(args)
     if args.command == "events":
         return _push_business_event(args)
     if args.command == "desk":
