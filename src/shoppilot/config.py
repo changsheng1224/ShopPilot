@@ -33,6 +33,10 @@ class Settings(BaseSettings):
     eval_qa_model: Identifier | None = None
     eval_input_cost_per_million_usd: UnitCost | None = None
     eval_output_cost_per_million_usd: UnitCost | None = None
+    eval_simulator_input_cost_per_million_usd: UnitCost | None = None
+    eval_simulator_output_cost_per_million_usd: UnitCost | None = None
+    eval_qa_input_cost_per_million_usd: UnitCost | None = None
+    eval_qa_output_cost_per_million_usd: UnitCost | None = None
 
     llm_provider: Literal["openai_compatible", "fake"] = "fake"
     llm_base_url: AnyHttpUrl | None = None

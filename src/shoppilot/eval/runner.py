@@ -13,21 +13,21 @@ from shoppilot.contracts.simulation import (
 )
 from shoppilot.db.models.eval import QaReport
 from shoppilot.eval.db_assertions import ObjectiveOutcome, evaluate_scenario_outcome
-from shoppilot.eval.qa_agent import review_trajectory
+from shoppilot.eval.qa_agent import load_review_handoff, score_trajectory
 from shoppilot.eval.simulator import (
     SimulationInterrupted,
     UserSimulatorProtocol,
     collect_trajectory,
     run_simulation_loop,
 )
-from shoppilot.eval.sut import MeteredChatModel, ShopPilotSut
+from shoppilot.eval.sut import MeteredChatModel, SystemUnderTest
 from shoppilot.llm.provider import ChatModelProtocol, DeferredChatModel, create_chat_model
 
 
 def _finish_trial(
     scenario: SimulationScenario,
     trajectory: EvalTrajectory,
-    sut: ShopPilotSut,
+    sut: SystemUnderTest,
     settings: Settings,
     model: ChatModelProtocol | None,
     trial_index: int,
@@ -35,16 +35,17 @@ def _finish_trial(
 ) -> tuple[ObjectiveOutcome, QaReportDTO | None]:
     with sut.session_factory() as session:
         objective = evaluate_scenario_outcome(session, sut.initial_snapshot, trajectory, scenario)
-    if skip_qa:
-        return objective, None
+        if skip_qa:
+            return objective, None
+        required, package = load_review_handoff(session, trajectory)
     if model is None and settings.eval_qa_model:
         config = settings.model_copy(update={"llm_model": settings.eval_qa_model})
         model = DeferredChatModel(lambda: create_chat_model(config))
     reviewer = None if model is None else MeteredChatModel(model, sut.meters.qa)
+    report = score_trajectory(
+        trajectory, required, package, model=reviewer, settings=settings, trial_index=trial_index
+    )
     with sut.session_factory() as session, session.begin():
-        report = review_trajectory(
-            session, trajectory, model=reviewer, settings=settings, trial_index=trial_index
-        )
         row = QaReport(
             report_id=report.report_id,
             session_id=report.session_id,
@@ -62,7 +63,7 @@ def _finish_trial(
 
 async def run_scenario(
     scenario: SimulationScenario,
-    sut: ShopPilotSut,
+    sut: SystemUnderTest,
     simulator: UserSimulatorProtocol,
     *,
     settings: Settings,

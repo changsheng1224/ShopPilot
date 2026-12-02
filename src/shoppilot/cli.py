@@ -300,7 +300,7 @@ def _add_eval_commands(commands: "argparse._SubParsersAction[argparse.ArgumentPa
     )
     run = actions.add_parser("run", help="Evaluate a single scenario or the entire catalog.")
     target = run.add_mutually_exclusive_group(required=True)
-    target.add_argument("--scenario", metavar="ID")
+    target.add_argument("--scenario", metavar="ID_OR_PATH", help="Bundled ID or scenario file.")
     target.add_argument("--all", action="store_true")
     run.add_argument(
         "--offline", action="store_true", help="Use bundled buyer, agent and vision fixtures."

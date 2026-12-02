@@ -15,7 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from shoppilot.config import Settings
 from shoppilot.contracts.errors import ShopPilotDomainError
-from shoppilot.contracts.simulation import EvalTrajectory, ScenarioEvalResult
+from shoppilot.contracts.simulation import EvalTrajectory, ScenarioEvalResult, SimulationScenario
 from shoppilot.eval.runner import run_scenario
 from shoppilot.eval.scenarios import (
     DatasetValidation,
@@ -46,9 +46,11 @@ def _save_trace(directory: Path, trace: EvalTrajectory) -> None:
 
 
 def _run_one(
-    key: str, settings: Settings, script: OfflineScript | None, args: argparse.Namespace
+    scenario: SimulationScenario,
+    settings: Settings,
+    script: OfflineScript | None,
+    args: argparse.Namespace,
 ) -> ScenarioEvalResult:
-    scenario = load_scenario(key)
     record = None
     if args.out is not None:
         out: Path = args.out
@@ -76,9 +78,6 @@ def _run_one(
 
 
 def _run(args: argparse.Namespace) -> int:
-    catalog = list_seed_scenarios()
-    if not args.all and args.scenario not in catalog:
-        raise ValueError(f"Unknown scenario: {args.scenario}")
     settings = (
         Settings(llm_provider="fake", eval_qa_model=None, llm_guard_model=None)
         if args.offline
@@ -89,14 +88,18 @@ def _run(args: argparse.Namespace) -> int:
     scripted = list_scripted_scenarios() if args.offline else set()
     results: list[ScenarioEvalResult] = []
     skipped = []
-    for key in catalog if args.all else (args.scenario,):
+    for source in list_seed_scenarios() if args.all else (args.scenario,):
+        scenario = load_scenario(source)
+        key = scenario.scenario_id
+        if Path(key).name != key or key in {".", ".."}:
+            raise ValueError("Expected a scenario_id without path components.")
         if args.offline and key not in scripted:
             if not args.all:
                 raise ValueError(f"{key}: missing offline script")
             skipped.append({"scenario_id": key, "reason": "missing_offline_script"})
             continue
-        script = load_offline_script(key) if args.offline else None
-        results.append(_run_one(key, settings, script, args))
+        script = load_offline_script(key, scenario=scenario) if args.offline else None
+        results.append(_run_one(scenario, settings, script, args))
     if args.all:
         payload = json.dumps(
             {"results": [r.model_dump(mode="json") for r in results], "skipped": skipped},

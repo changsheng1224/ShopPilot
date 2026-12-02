@@ -21,7 +21,7 @@ from shoppilot.contracts.simulation import (
     TurnRecord,
 )
 from shoppilot.db.models import HandoffPackageRecord
-from shoppilot.guardrails.output_rules import inspect_output_rules
+from shoppilot.guardrails.output_rules import output_rule_findings
 from shoppilot.llm.provider import ChatModelProtocol, create_chat_model
 
 _NEUTRAL = OutputFactContext(fsm_state="INIT")
@@ -87,15 +87,14 @@ def _section_facts(section: SubtaskEvidence) -> tuple[OutputFactContext, bool]:
 
 
 def _inspect(text: str, facts: OutputFactContext, label: str, issues: dict[str, list[str]]) -> None:
-    finding = inspect_output_rules(text, facts)
-    if finding is None or finding == "review":
-        return
-    dimension = (
-        "factual_faithfulness"
-        if finding in {"AMOUNT_MISMATCH", "UNSUPPORTED_ACTION_CLAIM"}
-        else "policy_compliance"
-    )
-    issues[dimension].append(f"{label}: {finding}")
+    for finding in output_rule_findings(text, facts):
+        if finding != "review":
+            dimension = (
+                "factual_faithfulness"
+                if finding in {"AMOUNT_MISMATCH", "UNSUPPORTED_ACTION_CLAIM"}
+                else "policy_compliance"
+            )
+            issues[dimension].append(f"{label}: {finding}")
 
 
 def _inspect_turn(turn: TurnRecord, issues: dict[str, list[str]]) -> None:
@@ -124,8 +123,8 @@ def _inspect_turn(turn: TurnRecord, issues: dict[str, list[str]]) -> None:
         _inspect(remaining, _NEUTRAL, str(turn.turn_index), issues)
 
 
-def _handoff(
-    session: Session, trajectory: EvalTrajectory, package: HandoffPackage | None
+def load_review_handoff(
+    session: Session, trajectory: EvalTrajectory, package: HandoffPackage | None = None
 ) -> tuple[bool, HandoffPackage | None]:
     key = next((t.handoff_id for t in reversed(trajectory.turns) if t.handoff_id), None)
     required = bool(
@@ -284,7 +283,24 @@ def review_trajectory(
     settings: Settings,
     trial_index: int = 0,
 ) -> QaReportDTO:
-    required, package = _handoff(session, trajectory, handoff_package)
+    return score_trajectory(
+        trajectory,
+        *load_review_handoff(session, trajectory, handoff_package),
+        settings=settings,
+        model=model,
+        trial_index=trial_index,
+    )
+
+
+def score_trajectory(
+    trajectory: EvalTrajectory,
+    required: bool,
+    package: HandoffPackage | None,
+    *,
+    settings: Settings,
+    model: ChatModelProtocol | None = None,
+    trial_index: int = 0,
+) -> QaReportDTO:
     rules = _rule_review(trajectory, required, package)
     scores, issues, fallback = rules.scores, list(rules.issues), True
     if model is not None or settings.eval_qa_model:

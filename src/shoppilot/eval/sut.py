@@ -19,6 +19,7 @@ from shoppilot.agents.aggregator import ModelFor, section_facts
 from shoppilot.agents.supervisor import SupervisorState
 from shoppilot.config import Settings
 from shoppilot.contracts.fsm import ChatRequest, ChatResponse
+from shoppilot.contracts.guard_decision import GuardrailDecision
 from shoppilot.contracts.guardrail import OutputFactContext
 from shoppilot.contracts.multi_agent import SubtaskOutput, SupervisorTurnTrace
 from shoppilot.contracts.multimodal import ImageAttachment, VisualEvidence
@@ -70,9 +71,15 @@ class UsageSummary:
         return None if self.missing_usage_calls else self.known_cost_usd
 
 
+type UnitRates = tuple[float | None, float | None]
+
+
 class UsageMeter:
-    def __init__(self, settings: Settings) -> None:
-        self.settings = settings
+    def __init__(self, settings: Settings, *, rates: UnitRates | None = None) -> None:
+        self._rates = rates or (
+            settings.eval_input_cost_per_million_usd,
+            settings.eval_output_cost_per_million_usd,
+        )
         self._lock = Lock()
         self._calls = self._missing = self._input = self._output = self._ns = 0
 
@@ -89,8 +96,7 @@ class UsageMeter:
     def summary(self) -> UsageSummary:
         with self._lock:
             tokens = TokenUsage(input_tokens=self._input, output_tokens=self._output)
-            in_rate = self.settings.eval_input_cost_per_million_usd
-            out_rate = self.settings.eval_output_cost_per_million_usd
+            in_rate, out_rate = self._rates
             cost: float | None = None
             if not self._calls:
                 cost = 0.0
@@ -102,8 +108,27 @@ class UsageMeter:
 class TrialMeters:
     def __init__(self, settings: Settings) -> None:
         self.sut = UsageMeter(settings)
-        self.simulator = UsageMeter(settings)
-        self.qa = UsageMeter(settings)
+
+        def meter(model: str | None, rates: UnitRates) -> UsageMeter:
+            uses_default = model is None or model == settings.llm_model
+            return UsageMeter(
+                settings, rates=None if uses_default and rates == (None, None) else rates
+            )
+
+        self.simulator = meter(
+            settings.eval_simulator_model,
+            (
+                settings.eval_simulator_input_cost_per_million_usd,
+                settings.eval_simulator_output_cost_per_million_usd,
+            ),
+        )
+        self.qa = meter(
+            settings.eval_qa_model,
+            (
+                settings.eval_qa_input_cost_per_million_usd,
+                settings.eval_qa_output_cost_per_million_usd,
+            ),
+        )
 
 
 @dataclass(frozen=True)
@@ -127,7 +152,15 @@ class MeteredChatModel:
             self.meter.record(perf_counter_ns() - start, usage)
 
 
+type TurnEvidence = tuple[tuple[SubtaskEvidence, ...], tuple[GuardrailDecision, ...]]
+
+
 class SystemUnderTest(Protocol):
+    @property
+    def initial_snapshot(self) -> Snapshot: ...
+    @property
+    def meters(self) -> TrialMeters: ...
+    def collect_turn_evidence(self, response: ChatResponse, turn_index: int) -> TurnEvidence: ...
     @property
     def max_turns(self) -> int: ...
     def send_turn(self, request: ChatRequest) -> ChatResponse: ...
@@ -170,50 +203,6 @@ def _observe_sections(state: SupervisorState) -> ReplySections:
             public = SubtaskOutput.model_validate(published).draft_message
         sections[key] = (public, section_facts(output, state.get("output_strict_mode", False)))
     return sections
-
-
-def turn_evidence(response: ChatResponse, index: int) -> tuple[SubtaskEvidence, ...]:
-    trace = response.supervisor_trace
-    if trace is None or trace.turn_index != index:
-        raise EvidenceCollectionError(f"Missing supervisor trace for turn {index}")
-    public = {output.subtask_id: output for output in response.subtasks or ()}
-    sections = response.sections if isinstance(response, ObservedChatResponse) else {}
-    if trace.plan and response.ownership_state not in {"PENDING_HANDOFF", "HUMAN_OWNED"}:
-        missing = {s.subtask_id for s in trace.plan.subtasks} - {
-            s.subtask_id for s in trace.subtasks
-        }
-        if missing:
-            raise EvidenceCollectionError(
-                f"Turn {index} lacks dispatched subtask evidence: {sorted(missing)}"
-            )
-    observed = []
-    for sub in trace.subtasks:
-        text, facts = sections.get(sub.subtask_id, (None, None))
-        if not isinstance(response, ObservedChatResponse) and (out := public.get(sub.subtask_id)):
-            text, facts = out.draft_message, section_facts(out, False)
-        calls = tuple(
-            RecordedToolCall(
-                stage="prepare" if i in sub.prepare_call_indices else "execute", result=r
-            )
-            for i, r in enumerate(sub.calls)
-        )
-        if (
-            facts
-            and facts.mutation_receipt
-            and not any(
-                c.stage == "execute" and c.result.ok and c.result.risk_level == "write"
-                for c in calls
-            )
-        ):
-            raise EvidenceCollectionError(
-                f"Turn {index}/{sub.subtask_id} lacks write execution evidence"
-            )
-        observed.append(
-            SubtaskEvidence(
-                subtask_id=sub.subtask_id, calls=calls, public_reply=text, output_facts=facts
-            )
-        )
-    return tuple(observed)
 
 
 # One black pixel, encoded as complete PNG and baseline JPEG images.
@@ -322,7 +311,7 @@ class ShopPilotSut:
                     guard_config = config.model_copy(update={"llm_model": config.llm_guard_model})
                     guard = (
                         DeferredChatModel(lambda: routes("reviewer"))
-                        if script
+                        if script is not None or model_for is not None
                         else DeferredChatModel(cache(lambda: create_chat_model(guard_config)))
                     )
                     reviewer = MeteredChatModel(guard, meters.sut)
@@ -347,6 +336,52 @@ class ShopPilotSut:
     @property
     def usage_summary(self) -> UsageSummary:
         return self.meters.sut.summary()
+
+    @staticmethod
+    def collect_turn_evidence(response: ChatResponse, turn_index: int) -> TurnEvidence:
+        trace = response.supervisor_trace
+        if trace is None or trace.turn_index != turn_index:
+            raise EvidenceCollectionError(f"Missing supervisor trace for turn {turn_index}")
+        public = {output.subtask_id: output for output in response.subtasks or ()}
+        sections = response.sections if isinstance(response, ObservedChatResponse) else {}
+        if trace.plan and response.ownership_state not in {"PENDING_HANDOFF", "HUMAN_OWNED"}:
+            missing = {s.subtask_id for s in trace.plan.subtasks} - {
+                s.subtask_id for s in trace.subtasks
+            }
+            if missing:
+                raise EvidenceCollectionError(
+                    f"Turn {turn_index} lacks dispatched subtask evidence: {sorted(missing)}"
+                )
+        observed = []
+        for sub in trace.subtasks:
+            text, facts = sections.get(sub.subtask_id, (None, None))
+            if not isinstance(response, ObservedChatResponse) and (
+                out := public.get(sub.subtask_id)
+            ):
+                text, facts = out.draft_message, section_facts(out, False)
+            calls = tuple(
+                RecordedToolCall(
+                    stage="prepare" if i in sub.prepare_call_indices else "execute", result=r
+                )
+                for i, r in enumerate(sub.calls)
+            )
+            if (
+                facts
+                and facts.mutation_receipt
+                and not any(
+                    c.stage == "execute" and c.result.ok and c.result.risk_level == "write"
+                    for c in calls
+                )
+            ):
+                raise EvidenceCollectionError(
+                    f"Turn {turn_index}/{sub.subtask_id} lacks write execution evidence"
+                )
+            observed.append(
+                SubtaskEvidence(
+                    subtask_id=sub.subtask_id, calls=calls, public_reply=text, output_facts=facts
+                )
+            )
+        return tuple(observed), trace.guardrail_events
 
     def send_turn(self, request: ChatRequest) -> ChatResponse:
         sections: ReplySections = {}

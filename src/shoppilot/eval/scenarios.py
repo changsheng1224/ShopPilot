@@ -33,7 +33,7 @@ from shoppilot.handoff.triggers import authority_trigger
 from shoppilot.llm.fake import ModelRole, ScriptedStep
 from shoppilot.policies.engine import check_exchange_eligibility, check_return_eligibility
 from shoppilot.pricing.refund import calculate_refund_quote
-from shoppilot.services.mutations import cancel_order
+from shoppilot.services.mutations import cancel_order, update_shipping_address
 
 
 class OfflineScript(ReadModel):
@@ -105,13 +105,18 @@ def list_scripted_scenarios() -> set[str]:
     }
 
 
-def load_offline_script(scenario_id: str) -> OfflineScript:
+def load_offline_script(
+    scenario_id: str, *, scenario: SimulationScenario | None = None
+) -> OfflineScript:
     if not scenario_id or scenario_id != Path(scenario_id).name or Path(scenario_id).suffix:
         raise ValueError("Expected a scenario ID.")
     path = _seed_directory().joinpath("offline_scripts", f"{scenario_id}.json")
     script = OfflineScript.model_validate_json(path.read_text(encoding="utf-8-sig"))
-    scenario = load_scenario(scenario_id)
-    if script.scenario_id != scenario_id or len(script.buyer_messages) > scenario.max_turns:
+    scenario = scenario or load_scenario(scenario_id)
+    if (
+        script.scenario_id != scenario.scenario_id
+        or len(script.buyer_messages) > scenario.max_turns
+    ):
         raise ValueError(f"{scenario_id}: inconsistent script ID or turn count")
     attachments = {
         event.attachment_spec.attachment_id
@@ -275,6 +280,20 @@ def _order_errors(session: Session, scenario: SimulationScenario) -> list[str]:
         )
         if any(getattr(order, k) != v for k, v in fields.items()):
             changed.add(order.order_id)
+        if (
+            expected.shipping_address is not None
+            and expected.shipping_address != order.shipping_address
+        ):
+            try:
+                update_shipping_address(
+                    session,
+                    idempotency_key=f"validate-address-{order.order_id}",
+                    order_id=order.order_id,
+                    expected_version=order.version,
+                    new_address=expected.shipping_address,
+                )
+            except ShopPilotDomainError as exc:
+                errors.append(f"orders {order.order_id}.shipping_address: {exc}")
         if expected.status == "CANCELLED" and order.status != "CANCELLED":
             try:
                 # The mutation checks shipping and active cases, then sums quantities by SKU.
@@ -282,7 +301,7 @@ def _order_errors(session: Session, scenario: SimulationScenario) -> list[str]:
                     session,
                     idempotency_key=f"validate-{order.order_id}",
                     order_id=order.order_id,
-                    expected_version=order.version,
+                    expected_version=session.get_one(Order, order.order_id).version,
                     reason=expected.cancel_reason or "scenario validation",
                 )
             except ShopPilotDomainError as exc:
@@ -295,10 +314,8 @@ def _order_errors(session: Session, scenario: SimulationScenario) -> list[str]:
         errors.append(f"sku_stocks: missing cancellation stock for {sku_id}")
     for stock in db.sku_stocks:
         sku = session.get(Sku, stock.sku_id)
-        if sku is None or (
-            stock.sku_id in affected_skus and sku.available_stock != stock.available_stock
-        ):
-            errors.append(f"sku_stocks {stock.sku_id}: unknown SKU or incorrect cancellation stock")
+        if sku is None or sku.available_stock != stock.available_stock:
+            errors.append(f"sku_stocks {stock.sku_id}: unknown SKU or incorrect available_stock")
     for key in sorted(changed):
         if key not in orders or orders[key].user_id != scenario.user_persona.buyer_user_id:
             errors.append(f"expected_db_assertions: unknown or unowned target order {key}")

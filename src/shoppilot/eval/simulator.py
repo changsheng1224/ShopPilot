@@ -27,7 +27,6 @@ from shoppilot.eval.sut import (
     SystemUnderTest,
     UsageMeter,
     synthetic_attachment,
-    turn_evidence,
 )
 from shoppilot.guardrails.audit import list_guardrail_audits
 from shoppilot.llm.provider import ChatModelProtocol, create_chat_model
@@ -177,9 +176,7 @@ def run_simulation_loop(
         try:
             response = sut.send_turn(request)
             elapsed = (perf_counter_ns() - start) / 1_000_000
-            subtasks = turn_evidence(response, index)
-            trace = response.supervisor_trace
-            assert trace is not None
+            subtasks, guardrail_events = sut.collect_turn_evidence(response, index)
         except EvidenceCollectionError as exc:
             raise SimulationInterrupted(
                 f"evidence (turn {index}, {exc})", session_id, turns, exc
@@ -201,7 +198,7 @@ def run_simulation_loop(
                 ownership_state=response.ownership_state,
                 handoff_id=response.handoff_id,
                 subtasks=subtasks,
-                guardrail_events=trace.guardrail_events,
+                guardrail_events=guardrail_events,
                 post_handoff_sut_calls=sut.usage_summary.calls - calls_before if probe else 0,
             )
         )

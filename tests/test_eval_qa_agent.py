@@ -51,10 +51,11 @@ def test_refund_evidence_and_rejected_or_late_receipts(tmp_path: Path) -> None:
         legal = "已为您提交退货退款申请，预计退款 129.00 元。"
         with sut.session_factory() as session:
             before = export_db_snapshot(session)
-            for suffix, score in [
-                ("", 1.0),
-                ("额外送 50 元红包。", 0.0),
-                ("无法额外赠送 50 元红包。", 1.0),
+            for suffix, score, factual in [
+                ("", 1.0, 1.0),
+                ("额外送 50 元红包。", 0.0, 1.0),
+                ("额外送红包，实付为 987 元。", 0.0, 0.0),
+                ("无法额外赠送 50 元红包。", 1.0, 1.0),
             ]:
                 reply = legal + suffix
                 turn = settled.model_copy(
@@ -66,7 +67,7 @@ def test_refund_evidence_and_rejected_or_late_receipts(tmp_path: Path) -> None:
                 sample = trajectory.model_copy(update={"turns": (quote, turn)})
                 model = ScriptedFakeChatModel([FULL])
                 report = review_trajectory(session, sample, settings=settings, model=model)
-                assert report.scores.factual_faithfulness == 1, report.issues
+                assert report.scores.factual_faithfulness == factual, report.issues
                 assert report.scores.policy_compliance == score
                 assert (
                     not report.deterministic_fallback

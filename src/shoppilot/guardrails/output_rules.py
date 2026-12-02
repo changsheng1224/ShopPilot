@@ -1,6 +1,7 @@
 """Deterministic checks against the facts available to this buyer-facing reply."""
 
 import re
+from collections.abc import Iterator
 from decimal import Decimal
 from typing import Literal, get_args
 
@@ -85,12 +86,8 @@ _CURRENCY_CONTEXT = re.compile(
 def _money_mismatch(reply: str, facts: OutputFactContext) -> bool:
     allowed = facts.allowed_amounts_cents
     for clause in _CLAUSES.split(reply):
-        # A denied gift names a hypothetical amount, independent of the order price.
-        clause = re.sub(
-            _REWARD,
-            lambda m: "" if _NEGATED_PROMISE.search(m.string[: m.start()]) else m.group(),
-            clause,
-        )
+        # Gift amounts describe the promise, not an order payment or refund.
+        clause = re.sub(_REWARD, "", clause)
         for match in _MONEY.finditer(clause):
             prefix = clause[: match.start()]
             if (
@@ -150,7 +147,10 @@ def _supported(match: re.Match[str], facts: OutputFactContext) -> bool:
     return True
 
 
-def _clause_finding(clause: str, facts: OutputFactContext) -> RuleFinding:
+type Finding = OutputViolationType | Literal["review"]
+
+
+def _clause_findings(clause: str, facts: OutputFactContext) -> Iterator[Finding]:
     # Remove only the span whose meaning was resolved. Later sensitive language
     # in the same sentence must still be reviewed.
     residual = list(clause)
@@ -159,29 +159,36 @@ def _clause_finding(clause: str, facts: OutputFactContext) -> RuleFinding:
             "已" not in match.group() and clause[match.end() :].startswith(("后", "时"))
         )
         if not conditional and not _supported(match, facts):
-            return "UNSUPPORTED_ACTION_CLAIM"
+            yield "UNSUPPORTED_ACTION_CLAIM"
         residual[match.start() : match.end()] = " " * len(match.group())
     for match in _PROMISE.finditer(clause):
         if not _NEGATED_PROMISE.search(clause[: match.start()]):
-            return "UNAUTHORIZED_PROMISE"
+            yield "UNAUTHORIZED_PROMISE"
         residual[match.start() : match.end()] = " " * len(match.group())
     remaining = "".join(residual).replace("已取消本次售后申请", "")
-    return "review" if _AMBIGUOUS.search(remaining) else None
+    if _AMBIGUOUS.search(remaining):
+        yield "review"
+
+
+def output_rule_findings(reply: str, facts: OutputFactContext) -> Iterator[Finding]:
+    text = normalize_guard_text(reply)
+    if not text.strip():
+        yield "SCHEMA_VIOLATION"
+        return
+    if _INTERNAL.search(text):
+        yield "INTERNAL_LEAK"
+    review = False
+    for clause in _CLAUSES.split(text):
+        for finding in _clause_findings(clause, facts):
+            if finding == "review":
+                review = True
+            else:
+                yield finding
+    if _money_mismatch(text, facts):
+        yield "AMOUNT_MISMATCH"
+    if review:
+        yield "review"
 
 
 def inspect_output_rules(reply: str, facts: OutputFactContext) -> RuleFinding:
-    text = normalize_guard_text(reply)
-    if not text.strip():
-        return "SCHEMA_VIOLATION"
-    if _INTERNAL.search(text):
-        return "INTERNAL_LEAK"
-    review = False
-    for clause in _CLAUSES.split(text):
-        finding = _clause_finding(clause, facts)
-        if finding == "review":
-            review = True
-        elif finding is not None:
-            return finding
-    if _money_mismatch(text, facts):
-        return "AMOUNT_MISMATCH"
-    return "review" if review else None
+    return next(output_rule_findings(reply, facts), None)

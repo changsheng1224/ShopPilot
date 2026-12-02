@@ -260,6 +260,9 @@ class ScenarioEvalResult(ReadModel):
                 or self.db_assertions_passed is None
             ):
                 raise ValueError("Completed trials require a verdict and both assertion results.")
-        elif self.objective_verdict is not None:
-            raise ValueError("An interrupted trial cannot have an objective verdict.")
+        elif any(
+            value is not None
+            for value in (self.objective_verdict, self.db_assertions_passed, self.policy_compliant)
+        ):
+            raise ValueError("An interrupted trial cannot have a verdict or assertion results.")
         return self

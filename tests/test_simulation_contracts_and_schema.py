@@ -154,7 +154,12 @@ def test_result_handles_historical_records_and_interrupted_trials() -> None:
     )
     result = ScenarioEvalResult.model_validate(failed)
     assert ScenarioEvalResult.model_validate_json(result.model_dump_json()) == result
-    for change in ({"infra_error": None}, {"objective_verdict": "pass"}):
+    for change in (
+        {"infra_error": None},
+        {"objective_verdict": "pass"},
+        {"policy_compliant": False},
+        {"db_assertions_passed": True},
+    ):
         with pytest.raises(ValidationError):
             ScenarioEvalResult.model_validate({**failed, **change})
     for bad in (-1.0, float("nan"), float("inf")):
