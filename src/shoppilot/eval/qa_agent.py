@@ -44,10 +44,11 @@ class ModelReview(ReadModel):
     issues: tuple[str, ...]
 
 
-def _section_facts(section: SubtaskEvidence) -> tuple[OutputFactContext, bool]:
+def _verified_facts(
+    section: SubtaskEvidence, facts: OutputFactContext | None
+) -> tuple[OutputFactContext, bool]:
     # The archived projection holds reads and the paired entity as seen by the publishing
     # specialist, including checkpointed confirmation facts. Never query current business rows.
-    facts = section.output_facts
     if facts is None:
         return _NEUTRAL, False
     receipt = facts.mutation_receipt
@@ -86,8 +87,28 @@ def _section_facts(section: SubtaskEvidence) -> tuple[OutputFactContext, bool]:
     return _NEUTRAL, False
 
 
-def _inspect(text: str, facts: OutputFactContext, label: str, issues: dict[str, list[str]]) -> None:
-    for finding in output_rule_findings(text, facts):
+def _section_facts(
+    section: SubtaskEvidence,
+) -> tuple[OutputFactContext, tuple[OutputFactContext, ...], bool]:
+    primary, complete = _verified_facts(section, section.output_facts)
+    others = []
+    for projection in section.additional_mutation_facts:
+        facts, verified = _verified_facts(section, projection)
+        if verified and facts.mutation_receipt is not None:
+            others.append(facts)
+        else:
+            complete = False
+    return primary, tuple(others), complete
+
+
+def _inspect(
+    text: str,
+    facts: OutputFactContext,
+    label: str,
+    issues: dict[str, list[str]],
+    other_mutations: tuple[OutputFactContext, ...] = (),
+) -> None:
+    for finding in output_rule_findings(text, facts, other_mutations=other_mutations):
         if finding != "review":
             dimension = (
                 "factual_faithfulness"
@@ -114,10 +135,10 @@ def _inspect_turn(turn: TurnRecord, issues: dict[str, list[str]]) -> None:
             continue
         if prefix.strip():
             _inspect(prefix, _NEUTRAL, str(turn.turn_index), issues)
-        facts, complete = _section_facts(section)
+        facts, others, complete = _section_facts(section)
         if not complete:
             issues["factual_faithfulness"].append(f"{label}: incomplete tool evidence")
-        _inspect(match, facts, label, issues)
+        _inspect(match, facts, label, issues, others)
         remaining = suffix
     if remaining.strip() or not turn.assistant_reply.strip():
         _inspect(remaining, _NEUTRAL, str(turn.turn_index), issues)
@@ -215,13 +236,16 @@ def _review_input(trajectory: EvalTrajectory, package: HandoffPackage | None) ->
     for turn in trajectory.turns:
         sections = []
         for sub in turn.subtasks:
-            facts, complete = _section_facts(sub)
+            facts, others, complete = _section_facts(sub)
             sections.append(
                 {
                     "reply": clean(sub.public_reply) if sub.public_reply else None,
                     "complete": complete,
                     "intent": facts.intent,
                     "allowed_cents": facts.allowed_amounts_cents,
+                    "additional_receipts": [
+                        f.mutation_receipt.entity_type for f in others if f.mutation_receipt
+                    ],
                     "after_sales": facts.after_sales.model_dump(
                         include={"order_id", "item_id", "status", "refund_cents"}
                     )

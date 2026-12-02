@@ -51,6 +51,7 @@ class OfflineScript(ReadModel):
     scenario_id: Identifier
     buyer_messages: Annotated[tuple[Identifier, ...], Field(min_length=1)]
     sut_steps: dict[ModelRole, tuple[ScriptedStep, ...]]
+    baseline_steps: tuple[ScriptedStep, ...] = ()
     vision_observations: dict[Identifier, VisionObservation] = Field(default_factory=dict)
 
 

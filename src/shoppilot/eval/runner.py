@@ -68,7 +68,7 @@ async def run_scenario(
     *,
     settings: Settings,
     trial_index: int = 0,
-    system_name: str = "shoppilot",
+    system_name: str | None = None,
     max_turns: int | None = None,
     qa_model: ChatModelProtocol | None = None,
     skip_qa: bool = False,
@@ -102,7 +102,9 @@ async def run_scenario(
         scenario_id=scenario.scenario_id,
         category=scenario.category,
         trial_index=trial_index,
-        system_name=system_name,
+        system_name=(
+            system_name if system_name is not None else getattr(sut, "system_name", "shoppilot")
+        ),
         turns=len(turns),
         turn_latencies_ms=tuple(t.latency_ms for t in turns),
         infra_error=error,

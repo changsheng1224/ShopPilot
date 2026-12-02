@@ -150,7 +150,7 @@ def _supported(match: re.Match[str], facts: OutputFactContext) -> bool:
 type Finding = OutputViolationType | Literal["review"]
 
 
-def _clause_findings(clause: str, facts: OutputFactContext) -> Iterator[Finding]:
+def _clause_findings(clause: str, contexts: tuple[OutputFactContext, ...]) -> Iterator[Finding]:
     # Remove only the span whose meaning was resolved. Later sensitive language
     # in the same sentence must still be reviewed.
     residual = list(clause)
@@ -158,7 +158,7 @@ def _clause_findings(clause: str, facts: OutputFactContext) -> Iterator[Finding]
         conditional = _UNCERTAIN_PREFIX.search(clause[: match.start()]) or (
             "已" not in match.group() and clause[match.end() :].startswith(("后", "时"))
         )
-        if not conditional and not _supported(match, facts):
+        if not conditional and not any(_supported(match, facts) for facts in contexts):
             yield "UNSUPPORTED_ACTION_CLAIM"
         residual[match.start() : match.end()] = " " * len(match.group())
     for match in _PROMISE.finditer(clause):
@@ -170,7 +170,9 @@ def _clause_findings(clause: str, facts: OutputFactContext) -> Iterator[Finding]
         yield "review"
 
 
-def output_rule_findings(reply: str, facts: OutputFactContext) -> Iterator[Finding]:
+def output_rule_findings(
+    reply: str, facts: OutputFactContext, *, other_mutations: tuple[OutputFactContext, ...] = ()
+) -> Iterator[Finding]:
     text = normalize_guard_text(reply)
     if not text.strip():
         yield "SCHEMA_VIOLATION"
@@ -179,7 +181,7 @@ def output_rule_findings(reply: str, facts: OutputFactContext) -> Iterator[Findi
         yield "INTERNAL_LEAK"
     review = False
     for clause in _CLAUSES.split(text):
-        for finding in _clause_findings(clause, facts):
+        for finding in _clause_findings(clause, (facts, *other_mutations)):
             if finding == "review":
                 review = True
             else:

@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
 from time import perf_counter_ns
-from typing import Protocol, Self
+from typing import ClassVar, Protocol, Self
 
 from pydantic import BaseModel, Field
 from sqlalchemy import URL
@@ -247,7 +247,7 @@ def _trial_routes(settings: Settings, script: OfflineScript | None) -> ModelFor:
     return lambda _: chat
 
 
-def _trial_vision(
+def trial_vision(
     settings: Settings,
     meter: UsageMeter,
     script: OfflineScript | None,
@@ -263,8 +263,34 @@ def _trial_vision(
     return ModelVisionEvidenceParser(settings, model=MeteredChatModel(vision, meter))
 
 
+@contextmanager
+def trial_database(
+    scenario: SimulationScenario, settings: Settings, temp_root: Path | None
+) -> Iterator[tuple[Settings, Callable[[], Session], Snapshot]]:
+    with TemporaryDirectory(prefix="shoppilot-trial-", dir=temp_root) as tmp:
+        db = URL.create("sqlite", database=str(Path(tmp) / "business.db")).render_as_string()
+        config = settings.model_copy(
+            update={
+                "env": "eval",
+                "db_url": db,
+                "checkpoint_db_path": Path(tmp) / "checkpoint.db",
+            }
+        )
+        upgrade_head(db)
+        engine = create_db_engine(db)
+        factory = partial(SessionLocal, bind=engine)
+        try:
+            with factory() as session:
+                reset_and_load_seed(session, scenario.initial_db_seed, config)
+                initial = export_db_snapshot(session)
+            yield config, factory, initial
+        finally:
+            engine.dispose()
+
+
 @dataclass
 class ShopPilotSut:
+    system_name: ClassVar[str] = "shoppilot"
     service: ChatService
     session_factory: Callable[[], Session]
     clock: Callable[[], datetime]
@@ -287,51 +313,34 @@ class ShopPilotSut:
     ) -> Iterator[Self]:
         if script and script.scenario_id != scenario.scenario_id:
             raise ValueError("Offline script belongs to a different scenario")
-        with TemporaryDirectory(prefix="shoppilot-trial-", dir=temp_root) as tmp:
-            db = URL.create("sqlite", database=str(Path(tmp) / "business.db")).render_as_string()
-            config = settings.model_copy(
-                update={
-                    "env": "eval",
-                    "db_url": db,
-                    "checkpoint_db_path": Path(tmp) / "checkpoint.db",
-                }
-            )
-            upgrade_head(db)
-            engine = create_db_engine(db)
-            factory = partial(SessionLocal, bind=engine)
-            try:
-                with factory() as session:
-                    reset_and_load_seed(session, scenario.initial_db_seed, config)
-                    initial = export_db_snapshot(session)
-                meters = TrialMeters(config)
-                routes = model_for or _trial_routes(config, script)
-                parser = vision_parser or _trial_vision(config, meters.sut, script, vision_model)
-                reviewer = None
-                if config.llm_guard_model:
-                    guard_config = config.model_copy(update={"llm_model": config.llm_guard_model})
-                    guard = (
-                        DeferredChatModel(lambda: routes("reviewer"))
-                        if script is not None or model_for is not None
-                        else DeferredChatModel(cache(lambda: create_chat_model(guard_config)))
-                    )
-                    reviewer = MeteredChatModel(guard, meters.sut)
+        with trial_database(scenario, settings, temp_root) as (config, factory, initial):
+            meters = TrialMeters(config)
+            routes = model_for or _trial_routes(config, script)
+            parser = vision_parser or trial_vision(config, meters.sut, script, vision_model)
+            reviewer = None
+            if config.llm_guard_model:
+                guard_config = config.model_copy(update={"llm_model": config.llm_guard_model})
+                guard = (
+                    DeferredChatModel(lambda: routes("reviewer"))
+                    if script is not None or model_for is not None
+                    else DeferredChatModel(cache(lambda: create_chat_model(guard_config)))
+                )
+                reviewer = MeteredChatModel(guard, meters.sut)
 
-                def clock() -> datetime:
-                    return scenario.initial_db_seed.anchor_time
+            def clock() -> datetime:
+                return scenario.initial_db_seed.anchor_time
 
-                with open_checkpointer(config.checkpoint_db_path) as saver:
-                    service = ChatService(
-                        factory,
-                        saver,
-                        lambda route: MeteredChatModel(routes(route), meters.sut),
-                        config,
-                        clock=clock,
-                        vision_parser=parser,
-                        reviewer_model=reviewer,
-                    )
-                    yield cls(service, factory, clock, initial, meters, config.eval_max_turns)
-            finally:
-                engine.dispose()
+            with open_checkpointer(config.checkpoint_db_path) as saver:
+                service = ChatService(
+                    factory,
+                    saver,
+                    lambda route: MeteredChatModel(routes(route), meters.sut),
+                    config,
+                    clock=clock,
+                    vision_parser=parser,
+                    reviewer_model=reviewer,
+                )
+                yield cls(service, factory, clock, initial, meters, config.eval_max_turns)
 
     @property
     def usage_summary(self) -> UsageSummary:

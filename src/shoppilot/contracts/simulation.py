@@ -182,6 +182,14 @@ class SubtaskEvidence(ReadModel):
     public_reply: str | None = None
     output_facts: OutputFactContext | None = None
 
+    additional_mutation_facts: tuple[OutputFactContext, ...] = ()
+
+    @field_serializer("additional_mutation_facts")
+    def archive_mutations(
+        self, facts: tuple[OutputFactContext, ...], info: SerializationInfo
+    ) -> tuple[dict[str, object], ...]:
+        return tuple(f.model_dump(mode=info.mode, round_trip=True) for f in facts)
+
     @field_serializer("output_facts", when_used="unless-none")
     def archive_facts(self, facts: OutputFactContext, info: SerializationInfo) -> dict[str, object]:
         # Allowed amounts are derived again from the archived receipts when QA replays a turn.
