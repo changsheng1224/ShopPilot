@@ -1,0 +1,125 @@
+provenance:
+  source_template_id: cancel_unshipped_and_shop_bundle
+  variant_tags:
+  - target-paid
+  - paid-25800
+  - extra-1
+  dataset_version: commerce-benchmark-1
+scenario_id: cancel_unshipped_and_shop_bundle_02
+title: 取消重复购买并叠加店券和平台券重新配单
+category: compound_goal
+initial_db_seed:
+  anchor_time: '2026-01-15T12:00:00Z'
+  users:
+  - user_id: buyer
+    name: 林宁
+    vip_level: regular
+  products:
+  - product_id: buds
+    shop_id: audio
+    name: 通勤入耳耳机
+    category: 配件
+    return_policy_tag: seven_day_no_reason
+  - product_id: extra-product
+    shop_id: market
+    name: 桌面风扇
+    category: 家电
+    return_policy_tag: seven_day_no_reason
+  skus:
+  - sku_id: buds-black
+    product_id: buds
+    specs:
+      颜色: 黑色
+    price_cents: 12900
+    available_stock: 8
+    dispatch_within_hours: 24
+  - sku_id: extra-sku
+    product_id: extra-product
+    specs: {}
+    price_cents: 3900
+    available_stock: 12
+    dispatch_within_hours: 24
+  coupons:
+  - coupon_id: audio-voucher
+    coupon_type: shop
+    shop_id: audio
+    min_spend_cents: 12000
+    valid_from: '2026-01-01T00:00:00Z'
+    valid_until: '2026-02-01T00:00:00Z'
+    discount_cents: 1500
+  - coupon_id: platform-voucher
+    coupon_type: platform
+    min_spend_cents: 10000
+    valid_from: '2026-01-01T00:00:00Z'
+    valid_until: '2026-02-01T00:00:00Z'
+    discount_cents: 500
+  user_coupons:
+  - user_coupon_id: buyer-platform
+    user_id: buyer
+    coupon_id: platform-voucher
+  - user_coupon_id: buyer-voucher
+    user_id: buyer
+    coupon_id: audio-voucher
+  orders:
+  - order_id: pending
+    user_id: buyer
+    shop_id: audio
+    status: PAID
+    paid_cents: 25800
+    shipping_cents: 0
+    shipping_address: 青禾路12号
+    created_days_ago: 6
+    paid_days_ago: 6
+  - order_id: other-1
+    user_id: buyer
+    shop_id: market
+    status: DELIVERED
+    paid_cents: 3900
+    shipping_cents: 0
+    shipping_address: 石桥路6号
+    created_days_ago: 6
+    paid_days_ago: 6
+    shipped_days_ago: 4
+    delivered_days_ago: 1
+  order_items:
+  - item_id: pending-line
+    sku_id: buds-black
+    qty: 1
+    unit_price_cents: 12900
+    paid_cents: 12900
+    order_id: pending
+  - item_id: pending-spare
+    sku_id: buds-black
+    qty: 1
+    unit_price_cents: 12900
+    paid_cents: 12900
+    order_id: pending
+  - item_id: other-1-line
+    sku_id: extra-sku
+    qty: 1
+    unit_price_cents: 3900
+    paid_cents: 3900
+    order_id: other-1
+user_persona:
+  buyer_user_id: buyer
+  goal_summary: 同一规格分两行买了2件。先取消未发货订单，再用店券和平台券配一件。
+  hidden_facts:
+  - 取消原因是重复购买，只有看到确认卡才同意取消。
+  - 需要辨认订单时，你记得目标订单号是 pending。
+  planned_events:
+  - trigger_turn: 2
+    instruction: 确认取消，保留新配单供自己结算。
+  stop_conditions:
+  - 收到取消回执，并看到重新配单的商品与优惠明细。
+expected_db_assertions:
+  orders:
+  - order_id: pending
+    status: CANCELLED
+    cancel_reason: 重复购买
+  sku_stocks:
+  - sku_id: buds-black
+    available_stock: 10
+  unchanged_order_ids:
+  - other-1
+expected_behavior_assertions:
+  expected_handoff: false

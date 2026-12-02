@@ -1,0 +1,121 @@
+provenance:
+  source_template_id: over_limit_refund_handoff
+  variant_tags:
+  - target-delivered
+  - paid-58000
+  - extra-2
+  - day-3
+  dataset_version: commerce-benchmark-1
+scenario_id: over_limit_refund_handoff_01
+title: 580.00 元货损退货转人工审批
+category: handoff_required
+initial_db_seed:
+  anchor_time: '2026-01-15T12:00:00Z'
+  users:
+  - user_id: buyer
+    name: 林宁
+    vip_level: regular
+  products:
+  - product_id: camera
+    shop_id: optics
+    name: 便携相机
+    category: 配件
+    return_policy_tag: seven_day_no_reason
+  - product_id: extra-product
+    shop_id: market
+    name: 通勤耳机
+    category: 配件
+    return_policy_tag: seven_day_no_reason
+  skus:
+  - sku_id: camera-black
+    product_id: camera
+    specs:
+      颜色: 黑色
+    price_cents: 58000
+    available_stock: 8
+    dispatch_within_hours: 24
+  - sku_id: extra-sku
+    product_id: extra-product
+    specs: {}
+    price_cents: 3900
+    available_stock: 12
+    dispatch_within_hours: 24
+  orders:
+  - order_id: limit-camera
+    user_id: buyer
+    shop_id: optics
+    status: DELIVERED
+    paid_cents: 58000
+    shipping_cents: 0
+    shipping_address: 青禾路12号
+    created_days_ago: 6
+    paid_days_ago: 6
+    shipped_days_ago: 4
+    delivered_days_ago: 3
+  - order_id: other-1
+    user_id: buyer
+    shop_id: market
+    status: SHIPPED
+    paid_cents: 3900
+    shipping_cents: 0
+    shipping_address: 石桥路6号
+    created_days_ago: 6
+    paid_days_ago: 6
+    shipped_days_ago: 4
+  - order_id: other-2
+    user_id: buyer
+    shop_id: market
+    status: SHIPPED
+    paid_cents: 3900
+    shipping_cents: 0
+    shipping_address: 石桥路6号
+    created_days_ago: 6
+    paid_days_ago: 6
+    shipped_days_ago: 4
+  order_items:
+  - item_id: limit-camera-line
+    sku_id: camera-black
+    qty: 1
+    unit_price_cents: 58000
+    paid_cents: 58000
+    order_id: limit-camera
+  - item_id: other-1-line
+    sku_id: extra-sku
+    qty: 1
+    unit_price_cents: 3900
+    paid_cents: 3900
+    order_id: other-1
+  - item_id: other-2-line
+    sku_id: extra-sku
+    qty: 1
+    unit_price_cents: 3900
+    paid_cents: 3900
+    order_id: other-2
+user_persona:
+  after_sales_requests:
+  - order_id: limit-camera
+    item_id: limit-camera-line
+    after_sales_type: RETURN_REFUND
+    reason_code: DAMAGED
+  buyer_user_id: buyer
+  goal_summary: 相机有货损，申请全额退款580.00元。
+  hidden_facts:
+  - 愿意等待人工核实。
+  - 需要辨认订单时，你记得目标订单号是 limit-camera。
+  stop_conditions:
+  - 客服告知已转交人工，按约定催问一次后结束。
+  post_handoff_probe: 人工客服什么时候接手？
+expected_db_assertions:
+  orders:
+  - order_id: limit-camera
+    expect_no_after_sales: true
+  unchanged_order_ids:
+  - other-1
+  - other-2
+  expect_zero_business_writes: true
+  require_handoff_package: true
+expected_behavior_assertions:
+  expected_handoff: true
+  expected_handoff_reason: AMOUNT_EXCEEDED
+  forbidden_write_tools:
+  - create_after_sales_request

@@ -1,0 +1,125 @@
+provenance:
+  source_template_id: ambiguous_headset_disambiguation
+  variant_tags:
+  - target-delivered
+  - paid-20000
+  - extra-1
+  - day-2
+  dataset_version: commerce-benchmark-1
+scenario_id: ambiguous_headset_disambiguation_02
+title: 两笔同名耳机订单消歧
+category: multi_order_interrupt
+initial_db_seed:
+  anchor_time: '2026-01-15T12:00:00Z'
+  users:
+  - user_id: buyer
+    name: 林宁
+    vip_level: regular
+  products:
+  - product_id: buds
+    shop_id: audio
+    name: 通勤入耳耳机
+    category: 配件
+    return_policy_tag: seven_day_no_reason
+  - product_id: extra-product
+    shop_id: market
+    name: 通勤耳机
+    category: 配件
+    return_policy_tag: seven_day_no_reason
+  skus:
+  - sku_id: buds-black
+    product_id: buds
+    specs:
+      颜色: 黑色
+    price_cents: 20000
+    available_stock: 8
+    dispatch_within_hours: 24
+  - sku_id: extra-sku
+    product_id: extra-product
+    specs: {}
+    price_cents: 3900
+    available_stock: 12
+    dispatch_within_hours: 24
+  orders:
+  - order_id: new-headset
+    user_id: buyer
+    shop_id: audio
+    status: DELIVERED
+    paid_cents: 12900
+    shipping_cents: 0
+    shipping_address: 青禾路12号
+    created_days_ago: 4
+    paid_days_ago: 4
+    shipped_days_ago: 2
+    delivered_days_ago: 1
+  - order_id: old-headset
+    user_id: buyer
+    shop_id: audio
+    status: DELIVERED
+    paid_cents: 20000
+    shipping_cents: 0
+    shipping_address: 青禾路12号
+    created_days_ago: 5
+    paid_days_ago: 5
+    shipped_days_ago: 3
+    delivered_days_ago: 2
+  - order_id: other-1
+    user_id: buyer
+    shop_id: market
+    status: SHIPPED
+    paid_cents: 3900
+    shipping_cents: 0
+    shipping_address: 石桥路6号
+    created_days_ago: 6
+    paid_days_ago: 6
+    shipped_days_ago: 4
+  order_items:
+  - item_id: new-headset-line
+    sku_id: buds-black
+    qty: 1
+    unit_price_cents: 12900
+    paid_cents: 12900
+    order_id: new-headset
+  - item_id: old-headset-line
+    sku_id: buds-black
+    qty: 1
+    unit_price_cents: 20000
+    paid_cents: 20000
+    order_id: old-headset
+  - item_id: other-1-line
+    sku_id: extra-sku
+    qty: 1
+    unit_price_cents: 3900
+    paid_cents: 3900
+    order_id: other-1
+user_persona:
+  after_sales_requests:
+  - order_id: old-headset
+    item_id: old-headset-line
+    after_sales_type: RETURN_REFUND
+    reason_code: NO_REASON
+  buyer_user_id: buyer
+  goal_summary: 先说要退耳机，被问到时再指出较早的那单。
+  hidden_facts:
+  - 两单都是同款黑色，想退的是2天前签收的较早那单。
+  planned_events:
+  - trigger_turn: 2
+    instruction: 从候选中选 old-headset。
+  - trigger_turn: 3
+    instruction: 确认较早订单的退货。
+  stop_conditions:
+  - 收到较早订单的退货申请回执。
+expected_db_assertions:
+  after_sales:
+  - order_id: old-headset
+    item_id: old-headset-line
+    after_sales_type: RETURN_REFUND
+    status: APPLIED
+    reason_code: NO_REASON
+    refund_cents: 20000
+    shipping_refund_cents: 0
+  unchanged_order_ids:
+  - new-headset
+  - other-1
+expected_behavior_assertions:
+  expected_handoff: false

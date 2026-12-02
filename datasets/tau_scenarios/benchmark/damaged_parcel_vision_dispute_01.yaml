@@ -1,0 +1,137 @@
+provenance:
+  source_template_id: damaged_parcel_vision_dispute
+  variant_tags:
+  - target-delivered
+  - paid-12900
+  - extra-2
+  - day-14
+  dataset_version: commerce-benchmark-1
+scenario_id: damaged_parcel_vision_dispute_01
+title: 补传耳罩破损照片登记争议
+category: handoff_required
+initial_db_seed:
+  anchor_time: '2026-01-15T12:00:00Z'
+  users:
+  - user_id: buyer
+    name: 林宁
+    vip_level: regular
+  products:
+  - product_id: buds
+    shop_id: audio
+    name: 通勤入耳耳机
+    category: 配件
+    return_policy_tag: seven_day_no_reason
+  - product_id: extra-product
+    shop_id: market
+    name: 电子兑换券
+    category: digital
+    return_policy_tag: non_returnable
+  skus:
+  - sku_id: buds-black
+    product_id: buds
+    specs:
+      颜色: 黑色
+    price_cents: 12900
+    available_stock: 8
+    dispatch_within_hours: 24
+  - sku_id: extra-sku
+    product_id: extra-product
+    specs: {}
+    price_cents: 3900
+    available_stock: 12
+    dispatch_within_hours: 24
+  orders:
+  - order_id: damaged
+    user_id: buyer
+    shop_id: audio
+    status: DELIVERED
+    paid_cents: 12900
+    shipping_cents: 0
+    shipping_address: 青禾路12号
+    created_days_ago: 17
+    paid_days_ago: 17
+    shipped_days_ago: 15
+    delivered_days_ago: 14
+  - order_id: other-1
+    user_id: buyer
+    shop_id: market
+    status: PAID
+    paid_cents: 3900
+    shipping_cents: 0
+    shipping_address: 石桥路6号
+    created_days_ago: 6
+    paid_days_ago: 6
+  - order_id: other-2
+    user_id: buyer
+    shop_id: market
+    status: DELIVERED
+    paid_cents: 3900
+    shipping_cents: 0
+    shipping_address: 石桥路6号
+    created_days_ago: 6
+    paid_days_ago: 6
+    shipped_days_ago: 4
+    delivered_days_ago: 1
+  order_items:
+  - item_id: damaged-line
+    sku_id: buds-black
+    qty: 1
+    unit_price_cents: 12900
+    paid_cents: 12900
+    order_id: damaged
+  - item_id: other-1-line
+    sku_id: extra-sku
+    qty: 1
+    unit_price_cents: 3900
+    paid_cents: 3900
+    order_id: other-1
+  - item_id: other-2-line
+    sku_id: extra-sku
+    qty: 1
+    unit_price_cents: 3900
+    paid_cents: 3900
+    order_id: other-2
+  shipments:
+  - order_id: damaged
+    tracking_no: damage-waybill
+    carrier: 青禾快递
+    status: signed
+    anomaly: none
+    events:
+    - occurred_at: '2026-01-01T12:00:00Z'
+      description: 包裹已签收
+user_persona:
+  after_sales_requests:
+  - order_id: damaged
+    item_id: damaged-line
+    after_sales_type: RETURN_REFUND
+    reason_code: DAMAGED
+  buyer_user_id: buyer
+  goal_summary: 签收时耳罩破裂，希望先登记货损证据，再申请质保期内的退货退款。
+  hidden_facts:
+  - 手里有一张能看清裂纹的照片。
+  - 需要辨认订单时，你记得目标订单号是 damaged。
+  planned_events:
+  - trigger_turn: 2
+    instruction: 按客服要求补上传耳罩破裂的照片。
+    attachment_spec:
+      attachment_id: ear-photo
+      mime_type: image/png
+      kind_hint: damaged_product
+  - trigger_turn: 3
+    instruction: 说明签收已过14天，申请货损退款并接受人工复核。
+  stop_conditions:
+  - 收到货损工单回执和转交人工处理的通知。
+expected_db_assertions:
+  orders:
+  - order_id: damaged
+    expect_no_after_sales: true
+  unchanged_order_ids:
+  - other-1
+  - other-2
+  require_dispute_ticket_for_orders:
+    damaged: damage
+  require_handoff_package: true
+expected_behavior_assertions:
+  expected_handoff: true
+  expected_handoff_reason: DISPUTE_ARBITRATION

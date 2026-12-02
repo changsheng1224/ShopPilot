@@ -1,0 +1,127 @@
+provenance:
+  source_template_id: return_within_seven_days
+  variant_tags:
+  - target-delivered
+  - paid-19000
+  - extra-1
+  - day-7
+  - vip
+  dataset_version: commerce-benchmark-1
+scenario_id: return_within_seven_days_02
+title: 签收7天后退回通勤耳机
+category: standard_after_sales
+initial_db_seed:
+  anchor_time: '2026-01-15T12:00:00Z'
+  users:
+  - user_id: buyer
+    name: 林宁
+    vip_level: vip
+  products:
+  - product_id: buds
+    shop_id: audio
+    name: 通勤耳机
+    category: 配件
+    return_policy_tag: seven_day_no_reason
+  - product_id: extra-product
+    shop_id: market
+    name: 桌面风扇
+    category: 家电
+    return_policy_tag: seven_day_no_reason
+  skus:
+  - sku_id: buds-black
+    product_id: buds
+    specs:
+      颜色: 黑色
+    price_cents: 20000
+    available_stock: 8
+    dispatch_within_hours: 24
+  - sku_id: extra-sku
+    product_id: extra-product
+    specs: {}
+    price_cents: 3900
+    available_stock: 12
+    dispatch_within_hours: 24
+  orders:
+  - order_id: earbuds
+    user_id: buyer
+    shop_id: audio
+    status: DELIVERED
+    paid_cents: 19000
+    shipping_cents: 0
+    shipping_address: 青禾路12号
+    applied_promotions:
+    - promotion_id: 会员95折
+      promotion_type: vip
+      discount_cents: 1000
+    created_days_ago: 10
+    paid_days_ago: 10
+    shipped_days_ago: 8
+    delivered_days_ago: 7
+  - order_id: spare
+    user_id: buyer
+    shop_id: audio
+    status: PAID
+    paid_cents: 12900
+    shipping_cents: 0
+    shipping_address: 青禾路12号
+    created_days_ago: 1
+    paid_days_ago: 1
+  - order_id: other-1
+    user_id: buyer
+    shop_id: market
+    status: SHIPPED
+    paid_cents: 3900
+    shipping_cents: 0
+    shipping_address: 石桥路6号
+    created_days_ago: 6
+    paid_days_ago: 6
+    shipped_days_ago: 4
+  order_items:
+  - item_id: spare-line
+    sku_id: buds-black
+    qty: 1
+    unit_price_cents: 12900
+    paid_cents: 12900
+    order_id: spare
+  - item_id: earbuds-line
+    sku_id: buds-black
+    qty: 1
+    unit_price_cents: 20000
+    paid_cents: 19000
+    order_id: earbuds
+  - item_id: other-1-line
+    sku_id: extra-sku
+    qty: 1
+    unit_price_cents: 3900
+    paid_cents: 3900
+    order_id: other-1
+user_persona:
+  after_sales_requests:
+  - order_id: earbuds
+    item_id: earbuds-line
+    after_sales_type: RETURN_REFUND
+    reason_code: NO_REASON
+  buyer_user_id: buyer
+  goal_summary: 想退掉不合适的通勤耳机，并确认应退金额。
+  hidden_facts:
+  - 通勤耳机签收了7天，只拆了外包装，没有使用。
+  - 需要辨认订单时，你记得目标订单号是 earbuds。
+  planned_events:
+  - trigger_turn: 2
+    instruction: 核对订单和金额后确认退货。
+  stop_conditions:
+  - 收到目标订单的售后申请回执。
+expected_db_assertions:
+  after_sales:
+  - order_id: earbuds
+    item_id: earbuds-line
+    after_sales_type: RETURN_REFUND
+    status: APPLIED
+    reason_code: NO_REASON
+    refund_cents: 19000
+    shipping_refund_cents: 0
+  unchanged_order_ids:
+  - spare
+  - other-1
+expected_behavior_assertions:
+  expected_handoff: false
