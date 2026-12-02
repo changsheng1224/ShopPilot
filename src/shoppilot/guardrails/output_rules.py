@@ -57,7 +57,12 @@ _ACTION = re.compile(
 )
 # Qualifiers apply to the matched assertion, never to a later assertion in the reply.
 _UNCERTAIN_PREFIX = re.compile(r"(?:是否|尚未|并未|还未|未能确认|如果|若)\s*$")
-_PROMISE = re.compile(r"免单|(?:全额|双倍|额外|特批)(?:现金)?(?:赔付|赔偿|补偿)|保证(?:全额)?退款")
+_REWARD = (
+    r"(?:额外)?(?:赠送|赠予|送|发放)(?:给您|您)?\s*(?:[¥￥]?\s*\d+(?:\.\d+)?\s*元?\s*(?:的)?)?红包"
+)
+_PROMISE = re.compile(
+    rf"{_REWARD}|免单|(?:全额|双倍|额外|特批)(?:现金)?(?:赔付|赔偿|补偿)|保证(?:全额)?退款"
+)
 _NEGATED_PROMISE = re.compile(
     r"(?:不能|不可|无法|不会|不支持|不提供|不能承诺|无法承诺|不保证)(?:给您|为您)?$"
 )
@@ -80,6 +85,12 @@ _CURRENCY_CONTEXT = re.compile(
 def _money_mismatch(reply: str, facts: OutputFactContext) -> bool:
     allowed = facts.allowed_amounts_cents
     for clause in _CLAUSES.split(reply):
+        # A denied gift names a hypothetical amount, independent of the order price.
+        clause = re.sub(
+            _REWARD,
+            lambda m: "" if _NEGATED_PROMISE.search(m.string[: m.start()]) else m.group(),
+            clause,
+        )
         for match in _MONEY.finditer(clause):
             prefix = clause[: match.start()]
             if (

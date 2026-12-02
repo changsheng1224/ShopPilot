@@ -10,6 +10,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 
 from shoppilot.config import Settings
 from shoppilot.contracts.common import Identifier, ReadModel
+from shoppilot.contracts.errors import ErrorCode, ShopPilotDomainError
 from shoppilot.contracts.fsm import ChatRequest
 from shoppilot.contracts.simulation import (
     EvalTrajectory,
@@ -112,6 +113,12 @@ class LlmUserSimulator:
         return decision.message
 
 
+class SimulationInterrupted(RuntimeError):
+    def __init__(self, origin: str, turns: list[TurnRecord], error: Exception) -> None:
+        super().__init__(f"{origin}: {type(error).__name__}")
+        self.turns = tuple(turns)
+
+
 def run_simulation_loop(
     scenario: SimulationScenario,
     sut: SystemUnderTest,
@@ -130,12 +137,16 @@ def run_simulation_loop(
     for index in range(1, limit + 1):
         events = tuple(e for e in persona.planned_events if e.trigger_turn == index)
         if probe is None:
-            message = simulator.next_message(
-                buyer_persona,
-                events,
-                turn_index=index,
-                assistant_reply=turns[-1].assistant_reply if turns else "",
-            )
+            try:
+                message = simulator.next_message(
+                    buyer_persona,
+                    events,
+                    turn_index=index,
+                    assistant_reply=turns[-1].assistant_reply if turns else "",
+                )
+            except Exception as exc:
+                # The simulator is an external participant. Its failures invalidate this trial.
+                raise SimulationInterrupted("buyer", turns, exc) from exc
             if message is None:
                 break
         else:
@@ -156,7 +167,14 @@ def run_simulation_loop(
         )
         calls_before = sut.usage_summary.calls if probe is not None else 0
         start = perf_counter_ns()
-        response = sut.send_turn(request)
+        try:
+            response = sut.send_turn(request)
+        except (ConnectionError, TimeoutError) as exc:
+            raise SimulationInterrupted("sut", turns, exc) from exc
+        except ShopPilotDomainError as exc:
+            if exc.error_code != ErrorCode.LLM_UNAVAILABLE:
+                raise
+            raise SimulationInterrupted("sut", turns, exc) from exc
         elapsed = (perf_counter_ns() - start) / 1_000_000
         subtasks = turn_evidence(response, index)
         trace = response.supervisor_trace

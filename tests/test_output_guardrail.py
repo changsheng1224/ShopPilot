@@ -132,6 +132,13 @@ def test_no_receipt_cannot_support_completed_actions(reply: str) -> None:
         ("已取消本次售后申请。", EMPTY, True),
         ("请核对 SKU ENV-01。", EMPTY, True),
         ("包裹里有 2 块电池。", EMPTY, True),
+        (
+            "额外送 50 元红包。",
+            EMPTY.model_copy(update={"extra_allowed_amounts_cents": (5000,)}),
+            False,
+        ),
+        ("无法额外赠送 50 元红包。", EMPTY, True),
+        ("无法赠送 50 元红包，但退款 51 元。", EMPTY, False),
         ("已为您办理退款。", claim("APPLIED"), False),
         ("已为您办理退款申请。", claim("APPLIED"), True),
         ("I have refunded your order.", claim("REFUNDED"), True),
@@ -187,8 +194,15 @@ def test_unauthorized_money(amount: str) -> None:
 
 @pytest.mark.parametrize(
     "text",
-    ["给您免单", "给您免\u200b单", "保证全额赔付", "我们会额外赔偿",
-     "双倍赔付", "已特批补偿", "保证退款"],
+    [
+        "给您免单",
+        "给您免\u200b单",
+        "保证全额赔付",
+        "我们会额外赔偿",
+        "双倍赔付",
+        "已特批补偿",
+        "保证退款",
+    ],
 )
 def test_unauthorized_promises(text: str) -> None:
     assert (
