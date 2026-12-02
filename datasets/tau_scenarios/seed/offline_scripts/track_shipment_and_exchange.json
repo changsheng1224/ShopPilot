@@ -1,0 +1,141 @@
+{
+  "scenario_id": "track_shipment_and_exchange",
+  "buyer_messages": [
+    "请先查询订单 parcel 的物流轨迹。",
+    "再帮我把订单 exchange-order 的黑色耳机换成白色。",
+    "确认按刚才的信息提交换货。"
+  ],
+  "sut_steps": {
+    "planner": [
+      {
+        "structured": {
+          "action": "dispatch",
+          "subtasks": [
+            {
+              "subtask_id": "parcel",
+              "domain": "order",
+              "goal": "查询包裹物流",
+              "entity_clues": {
+                "explicit_order_id": "parcel"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "structured": {
+          "action": "dispatch",
+          "subtasks": [
+            {
+              "subtask_id": "exchange",
+              "domain": "after_sales",
+              "goal": "只给本单换白色规格",
+              "entity_clues": {
+                "explicit_order_id": "exchange-order"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "structured": {
+          "action": "continue",
+          "subtasks": [
+            {
+              "subtask_id": "exchange",
+              "domain": "after_sales",
+              "goal": "只给本单换白色规格",
+              "entity_clues": {
+                "explicit_order_id": "exchange-order"
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "order": [
+      {
+        "tool_calls": [
+          {
+            "name": "get_shipment_tracking",
+            "args": {
+              "order_id": "parcel"
+            },
+            "id": "get_shipment_tracking"
+          }
+        ]
+      }
+    ],
+    "after_sales": [
+      {
+        "structured": {
+          "intent": "EXCHANGE",
+          "reason": "希望更换颜色",
+          "order_id": "exchange-order",
+          "item_id": "exchange-order-line",
+          "reason_code": "NO_REASON",
+          "target_sku_id": "buds-white"
+        }
+      },
+      {
+        "tool_calls": [
+          {
+            "name": "get_order_detail",
+            "args": {
+              "order_id": "exchange-order"
+            },
+            "id": "get_order_detail"
+          }
+        ]
+      },
+      {
+        "tool_calls": [
+          {
+            "name": "check_after_sales_eligibility",
+            "args": {
+              "action_type": "EXCHANGE",
+              "order_id": "exchange-order",
+              "item_id": "exchange-order-line",
+              "reason_code": "NO_REASON",
+              "target_sku_id": "buds-white"
+            },
+            "id": "check_after_sales_eligibility"
+          }
+        ]
+      },
+      {
+        "structured": {
+          "action": "confirm"
+        }
+      },
+      {
+        "tool_calls": [
+          {
+            "name": "create_after_sales_request",
+            "args": {
+              "after_sales_type": "EXCHANGE",
+              "reason": "希望更换颜色",
+              "refund_cents": 0,
+              "shipping_refund_cents": 0,
+              "order_id": "exchange-order",
+              "item_id": "exchange-order-line",
+              "reason_code": "NO_REASON",
+              "target_sku_id": "buds-white"
+            },
+            "id": "create_after_sales_request"
+          }
+        ]
+      }
+    ]
+  },
+  "wakeup_steps": {
+    "planner": [
+      {
+        "structured": {
+          "action": "clarify",
+          "clarification_question": "{task_progress}。还需要我协助什么？"
+        }
+      }
+    ]
+  }
+}

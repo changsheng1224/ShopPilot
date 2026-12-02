@@ -51,6 +51,7 @@ class OfflineScript(ReadModel):
     scenario_id: Identifier
     buyer_messages: Annotated[tuple[Identifier, ...], Field(min_length=1)]
     sut_steps: dict[ModelRole, tuple[ScriptedStep, ...]]
+    wakeup_steps: dict[ModelRole, tuple[ScriptedStep, ...]] = Field(default_factory=dict)
     baseline_steps: tuple[ScriptedStep, ...] = ()
     vision_observations: dict[Identifier, VisionObservation] = Field(default_factory=dict)
 
@@ -98,8 +99,12 @@ def _catalog(entries: Iterable[Traversable], *, builtin: bool) -> tuple[Simulati
     return tuple(_catalog_entry(p, seen, builtin=builtin) for p in _scenario_files(entries))
 
 
+def list_builtin_scenarios() -> tuple[SimulationScenario, ...]:
+    return _catalog(_seed_directory().iterdir(), builtin=True)
+
+
 def list_seed_scenarios() -> tuple[str, ...]:
-    return tuple(s.scenario_id for s in _catalog(_seed_directory().iterdir(), builtin=True))
+    return tuple(s.scenario_id for s in list_builtin_scenarios())
 
 
 def load_scenario_directory(directory: str | Path) -> tuple[SimulationScenario, ...]:

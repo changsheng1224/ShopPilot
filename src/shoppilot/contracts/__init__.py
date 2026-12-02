@@ -70,11 +70,13 @@ from shoppilot.contracts.task_stack import (
 if TYPE_CHECKING:
     from shoppilot.contracts import ablation as ablation
     from shoppilot.contracts import simulation as simulation
+    from shoppilot.contracts import workbench as workbench
 
 
 __all__ = [
     "ablation",
     "simulation",
+    "workbench",
     "BusinessEventRequest",
     "BusinessEventResult",
     "ClaimSessionRequest",

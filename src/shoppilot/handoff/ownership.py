@@ -1,5 +1,6 @@
 """Authoritative session ownership transitions."""
 
+from datetime import UTC, datetime
 from typing import Literal
 from uuid import uuid4
 
@@ -142,6 +143,7 @@ def append_session_message(
     _required(session, session_id)
     message = SessionMessage(
         message_id=uuid4().hex,
+        created_at=datetime.now(UTC),
         session_id=session_id,
         sender=sender,
         sender_id=sender_id,

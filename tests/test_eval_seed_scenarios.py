@@ -88,6 +88,7 @@ def test_inconsistent_assertion_names_the_scenario_and_field(
 
 
 SCRIPTED = (
+    "track_shipment_and_exchange",
     "return_within_seven_days",
     "refund_and_recommend_alternative",
     "interrupt_return_to_cancel_other_order",

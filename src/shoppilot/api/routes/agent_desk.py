@@ -4,7 +4,7 @@ import hmac
 from typing import cast
 
 from fastapi import APIRouter, Request
-from sqlalchemy import select
+from sqlalchemy import literal_column, select
 from sqlalchemy.orm import Session
 
 from shoppilot.config import Settings
@@ -150,18 +150,32 @@ def _assigned(session: Session, session_id: str, human_agent_id: str) -> Support
     return row
 
 
-def _entry(session: Session, row: SupportSession) -> DeskQueueItem:
-    package = session.scalar(
+def latest_package(session: Session, session_id: str) -> HandoffPackageRecord | None:
+    return session.scalar(
         select(HandoffPackageRecord)
-        .where(HandoffPackageRecord.session_id == row.session_id)
+        .where(HandoffPackageRecord.session_id == session_id)
         .order_by(HandoffPackageRecord.created_at.desc(), HandoffPackageRecord.handoff_id.desc())
         .limit(1)
     )
+
+
+def session_messages(session: Session, session_id: str) -> tuple[SessionMessageDTO, ...]:
+    # Existing SQLite rows may share a second-resolution timestamp and have random UUIDs.
+    tie_breaker = (
+        literal_column("session_messages.rowid")
+        if session.get_bind().dialect.name == "sqlite"
+        else SessionMessage.message_id
+    )
     messages = session.scalars(
         select(SessionMessage)
-        .where(SessionMessage.session_id == row.session_id)
-        .order_by(SessionMessage.created_at, SessionMessage.message_id)
+        .where(SessionMessage.session_id == session_id)
+        .order_by(SessionMessage.created_at, tie_breaker)
     ).all()
+    return tuple(SessionMessageDTO.model_validate(message) for message in messages)
+
+
+def _entry(session: Session, row: SupportSession) -> DeskQueueItem:
+    package = latest_package(session, row.session_id)
     notes = session.scalars(
         select(TaskNotification).where(
             TaskNotification.session_id == row.session_id,
@@ -179,6 +193,6 @@ def _entry(session: Session, row: SupportSession) -> DeskQueueItem:
         handoff_reason_code=cast(HandoffReasonCode, reason) if reason is not None else None,
         updated_at=row.updated_at,
         handoff=None if package is None else HandoffPackage.model_validate(package.package_json),
-        messages=tuple(SessionMessageDTO.model_validate(message) for message in messages),
+        messages=session_messages(session, row.session_id),
         unread_notifications=tuple(TaskNotificationDTO.model_validate(note) for note in notes),
     )

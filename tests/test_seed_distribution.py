@@ -38,7 +38,11 @@ def test_installed_wheel_runs_bundled_scenarios(tmp_path: Path) -> None:
             for path in (project / seed_root).glob(pattern)
         }
         assert len([p for p in bundled if p.endswith(".yaml")]) == 18
-        assert len([p for p in bundled if p.endswith(".json")]) == 6
+        assert (
+            "shoppilot/datasets/tau_scenarios/seed/offline_scripts/track_shipment_and_exchange.json"
+            in bundled
+        )
+        assert len([p for p in bundled if p.endswith(".json")]) == 7
         assert {
             name
             for name in archive.namelist()
