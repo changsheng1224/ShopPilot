@@ -45,6 +45,15 @@ def test_installed_wheel_runs_bundled_scenarios(tmp_path: Path) -> None:
             if name.startswith(f"shoppilot/{seed_root.as_posix()}/")
             and name.endswith((".yaml", ".json"))
         } == bundled
+        benchmark = "shoppilot/datasets/tau_scenarios/benchmark/"
+        manifest = json.loads(archive.read(benchmark + "manifest.json"))
+        assert manifest["total_scenarios"] == 108
+        assert {
+            name
+            for name in archive.namelist()
+            if name.startswith(benchmark) and name.endswith(".yaml")
+        } == {benchmark + key + ".yaml" for key in manifest["template_ids"]}
+        assert "shoppilot/db/alembic/versions/add_eval_benchmark_tables.py" in archive.namelist()
         assert "shoppilot/db/alembic/versions/add_qa_reports.py" in archive.namelist()
         migration = archive.read(
             "shoppilot/db/alembic/versions/add_handoff_and_service_tasks.py"
@@ -141,6 +150,15 @@ def test_installed_wheel_runs_bundled_scenarios(tmp_path: Path) -> None:
         text=True,
     )
     assert json.loads(validated.stdout) == {"total": 18, "passed": 18, "errors": []}
+    packaged = subprocess.run(
+        [str(chat), "eval", "validate-scenarios"],
+        cwd=tmp_path,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert json.loads(packaged.stdout) == {"total": 108, "passed": 108, "errors": []}
     with closing(sqlite3.connect(tmp_path / "installed.db")) as database:
         assert database.execute("SELECT version_num FROM alembic_version").fetchone() == (
             "0008_eval_benchmark_runs",
@@ -220,7 +238,7 @@ def test_installed_wheel_runs_bundled_scenarios(tmp_path: Path) -> None:
             "from fastapi.testclient import TestClient\n"
             "from shoppilot.api.app import create_app\n"
             "with TestClient(create_app()) as client:\n"
-            "    assert client.get('/openapi.json').json()['info']['version'] == '0.8.0'\n"
+            "    assert client.get('/openapi.json').json()['info']['version'] == '0.9.0'\n"
             "    result = client.post('/api/debug/reset-seed', "
             "json={'seed_file':'policy_pricing_cases.yaml'})\n"
             "    result.raise_for_status()\n"

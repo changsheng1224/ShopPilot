@@ -54,13 +54,18 @@ def _file_lock(path: Path, *, timeout: float, busy_message: str) -> Iterator[Non
         yield
 
 
-@contextmanager
-def _open_run(settings: Settings, run_id: str) -> Iterator[tuple[BatchStore, Path]]:
+def control_database_path(settings: Settings) -> Path:
     db = _database_path(settings.eval_benchmark_db_url)
     if db is None:
         raise ValueError("The benchmark control database must be a SQLite file.")
     if db in {_database_path(settings.db_url), settings.checkpoint_db_path.resolve()}:
         raise ValueError("Use a separate benchmark control database.")
+    return db
+
+
+@contextmanager
+def _open_run(settings: Settings, run_id: str) -> Iterator[tuple[BatchStore, Path]]:
+    db = control_database_path(settings)
     directory = db.with_name(db.name + ".locks")
     directory.mkdir(parents=True, exist_ok=True)
     key = hashlib.sha256(run_id.encode()).hexdigest()

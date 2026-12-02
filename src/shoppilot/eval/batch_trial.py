@@ -10,7 +10,7 @@ from pathlib import Path
 from shoppilot.config import Settings
 from shoppilot.contracts.ablation import SystemName
 from shoppilot.contracts.simulation import EvalTrajectory, ScenarioEvalResult, SimulationScenario
-from shoppilot.eval.artifacts import write_json
+from shoppilot.eval.artifacts import write_text_artifact
 from shoppilot.eval.baseline_react import SingleAgentBaselineSut
 from shoppilot.eval.runner import run_scenario
 from shoppilot.eval.scenarios import OfflineScript
@@ -80,7 +80,7 @@ def execute_trial(
         trajectory = trace
         if trace_path is not None:
             stage = "trace archive"
-            write_json(trace_path, trace.model_dump_json())
+            write_text_artifact(trace_path, trace.model_dump_json())
             written_path = str(trace_path)
         stage = "trial review"
 

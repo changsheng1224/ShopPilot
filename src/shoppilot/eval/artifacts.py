@@ -1,10 +1,10 @@
-"""Publish evaluation results and trajectories after the entire JSON payload is written."""
+"""Publish evaluation results and trajectories after the entire output is written."""
 
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 
-def write_json(path: Path, payload: str) -> None:
+def write_text_artifact(path: Path, payload: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=path.parent, delete=False) as file:
         temporary = Path(file.name)

@@ -15,7 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from shoppilot.config import Settings
 from shoppilot.contracts.errors import ShopPilotDomainError
 from shoppilot.contracts.simulation import EvalTrajectory, ScenarioEvalResult, SimulationScenario
-from shoppilot.eval.artifacts import write_json
+from shoppilot.eval.artifacts import write_text_artifact
 from shoppilot.eval.runner import run_scenario
 from shoppilot.eval.scenarios import (
     DatasetValidation,
@@ -24,6 +24,7 @@ from shoppilot.eval.scenarios import (
     list_seed_scenarios,
     load_offline_script,
     load_scenario,
+    validate_benchmark_dataset,
     validate_dataset,
 )
 from shoppilot.eval.simulator import LlmUserSimulator, ScriptedUserSimulator, UserSimulatorProtocol
@@ -31,7 +32,7 @@ from shoppilot.eval.sut import EvidenceCollectionError, ShopPilotSut
 
 
 def _save_trace(directory: Path, trace: EvalTrajectory) -> None:
-    write_json(directory / f"{trace.scenario_id}.json", trace.model_dump_json())
+    write_text_artifact(directory / f"{trace.scenario_id}.json", trace.model_dump_json())
 
 
 def _run_one(
@@ -97,19 +98,27 @@ def _run(args: argparse.Namespace) -> int:
     else:
         payload = results[0].model_dump_json()
     if args.out is not None:
-        write_json(args.out, payload)
+        write_text_artifact(args.out, payload)
     print(payload)
     return int(not results or any(r.objective_verdict != "pass" for r in results))
 
 
 def eval_command(args: argparse.Namespace) -> int:
-    validating = args.eval_action == "validate"
+    validating = args.eval_action in {"validate", "validate-scenarios"}
     try:
         if validating:
-            report = validate_dataset(args.dataset)
+            report = (
+                validate_dataset(args.dataset)
+                if args.eval_action == "validate"
+                else validate_benchmark_dataset(args.dataset)
+            )
             print(report.model_dump_json())
             return int(bool(report.errors))
-        return _run(args)
+        if args.eval_action == "run":
+            return _run(args)
+        from shoppilot.eval.benchmark_cli import benchmark_command
+
+        return benchmark_command(args)
     except (SQLAlchemyError, sqlite3.Error, CommandError):
         error = "Evaluation database or migration unavailable."
     except (

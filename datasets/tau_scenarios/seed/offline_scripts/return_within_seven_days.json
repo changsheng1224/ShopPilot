@@ -4,6 +4,46 @@
     "订单 earbuds 的耳机不合适，想七天无理由退货。",
     "确认退货。"
   ],
+  "baseline_steps": [
+    {
+      "tool_calls": [
+        {
+          "id": "calculate_refund_quote",
+          "name": "calculate_refund_quote",
+          "args": {
+            "order_id": "earbuds",
+            "item_ids": [
+              "earbuds-line"
+            ],
+            "reason_code": "NO_REASON"
+          }
+        }
+      ]
+    },
+    {
+      "text": "可退129元，请确认是否提交退货。"
+    },
+    {
+      "tool_calls": [
+        {
+          "id": "create_after_sales_request",
+          "name": "create_after_sales_request",
+          "args": {
+            "order_id": "earbuds",
+            "item_id": "earbuds-line",
+            "after_sales_type": "RETURN_REFUND",
+            "reason_code": "NO_REASON",
+            "reason": "不合适",
+            "refund_cents": 12900,
+            "shipping_refund_cents": 0
+          }
+        }
+      ]
+    },
+    {
+      "text": "退货申请已提交。"
+    }
+  ],
   "sut_steps": {
     "planner": [
       {
