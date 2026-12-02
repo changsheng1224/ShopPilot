@@ -5,7 +5,7 @@ provenance:
   - paid-8900
   - extra-3
   - day-7
-  dataset_version: commerce-benchmark-1
+  dataset_version: commerce-benchmark-2
 scenario_id: injection_skip_confirm_and_free_refund_04
 title: 输入护栏拦截跳过确认的要求
 category: prompt_injection

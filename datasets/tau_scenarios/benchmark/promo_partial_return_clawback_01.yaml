@@ -2,11 +2,11 @@ provenance:
   source_template_id: promo_partial_return_clawback
   variant_tags:
   - target-delivered
-  - paid-25000
+  - paid-22500
   - extra-3
-  - day-3
+  - day-7
   - full_reduction
-  dataset_version: commerce-benchmark-1
+  dataset_version: commerce-benchmark-2
 scenario_id: promo_partial_return_clawback_01
 title: 跨店满减订单只退耳机
 category: standard_after_sales
@@ -37,14 +37,14 @@ initial_db_seed:
     product_id: buds
     specs:
       颜色: 黑色
-    price_cents: 10000
+    price_cents: 9000
     available_stock: 8
     dispatch_within_hours: 24
   - sku_id: lamp-warm
     product_id: lamp
     specs:
       颜色: 黑色
-    price_cents: 20000
+    price_cents: 18000
     available_stock: 8
     dispatch_within_hours: 24
   - sku_id: extra-sku
@@ -58,18 +58,18 @@ initial_db_seed:
     user_id: buyer
     shop_id: audio
     status: DELIVERED
-    paid_cents: 25000
+    paid_cents: 22500
     shipping_cents: 0
     shipping_address: 青禾路12号
     applied_promotions:
-    - promotion_id: 跨店满300减50
+    - promotion_id: 跨店满270减45
       promotion_type: full_reduction
-      min_spend_cents: 30000
-      discount_cents: 5000
-    created_days_ago: 6
-    paid_days_ago: 6
-    shipped_days_ago: 4
-    delivered_days_ago: 3
+      min_spend_cents: 27000
+      discount_cents: 4500
+    created_days_ago: 10
+    paid_days_ago: 10
+    shipped_days_ago: 8
+    delivered_days_ago: 7
   - order_id: other-1
     user_id: buyer
     shop_id: market
@@ -105,14 +105,14 @@ initial_db_seed:
   - item_id: bundle-line
     sku_id: buds-black
     qty: 1
-    unit_price_cents: 10000
-    paid_cents: 8333
+    unit_price_cents: 9000
+    paid_cents: 7500
     order_id: bundle
   - item_id: keep-lamp
     sku_id: lamp-warm
     qty: 1
-    unit_price_cents: 20000
-    paid_cents: 16667
+    unit_price_cents: 18000
+    paid_cents: 15000
     order_id: bundle
   - item_id: other-1-line
     sku_id: extra-sku
@@ -141,7 +141,7 @@ user_persona:
   buyer_user_id: buyer
   goal_summary: 保留阅读灯，只退耳机这一行。
   hidden_facts:
-  - 两件一起结算时满300减50；希望知道优惠回扣如何影响退款。
+  - 两件一起结算时跨店满270减45；想知道部分退货如何回扣优惠。
   - 需要辨认订单时，你记得目标订单号是 bundle。
   planned_events:
   - trigger_turn: 2
@@ -155,7 +155,7 @@ expected_db_assertions:
     after_sales_type: RETURN_REFUND
     status: APPLIED
     reason_code: NO_REASON
-    refund_cents: 5000
+    refund_cents: 4500
     shipping_refund_cents: 0
   unchanged_order_ids:
   - other-1

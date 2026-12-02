@@ -52,6 +52,7 @@ class _ObservedTurn(ChatResponse):
 
 @dataclass
 class SingleAgentBaselineSut:
+    require_guardrail_audit: ClassVar[bool] = False
     system_name: ClassVar[str] = "single_agent_react"
     session_factory: Callable[[], Session]
     clock: Callable[[], datetime]
@@ -65,6 +66,7 @@ class SingleAgentBaselineSut:
     specs: tuple[ToolSpec, ...]
     _history: list[BaseMessage]
     _bindings: ReceiptBindings = field(default_factory=ReceiptBindings)
+    _read_amounts: set[int] = field(default_factory=set)
     _session_id: str | None = None
     _turn_index: int = 0
 
@@ -143,7 +145,7 @@ class SingleAgentBaselineSut:
             content.append(visual_evidence_for_prompt(self.vision_parser.parse(attachment)))
         self._history.append(HumanMessage(content="\n".join(content)))
         calls: list[RecordedToolCall] = []
-        facts = TurnFacts()
+        facts = TurnFacts(read_amounts=self._read_amounts)
         reply = self._respond(request.session_id, calls, facts)
         primary, additional = facts.projections()
         section = SubtaskEvidence(
@@ -172,7 +174,7 @@ class SingleAgentBaselineSut:
         )
 
     def _respond(self, session_id: str, recorded: list[RecordedToolCall], facts: TurnFacts) -> str:
-        remaining = self.settings.max_tool_steps_per_turn
+        remaining = self.settings.max_tool_steps_per_turn * self.settings.max_parallel_subtasks
         read_names = {tool.name for tool in list_tools(risk_level="read")}
         bound = self.model.bind_tools(self.specs)
         while remaining > 0:

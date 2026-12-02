@@ -2,11 +2,11 @@ provenance:
   source_template_id: promo_partial_return_clawback
   variant_tags:
   - target-delivered
-  - paid-25000
-  - extra-1
-  - day-3
+  - paid-20000
+  - extra-2
+  - day-2
   - full_reduction
-  dataset_version: commerce-benchmark-1
+  dataset_version: commerce-benchmark-2
 scenario_id: promo_partial_return_clawback_04
 title: 跨店满减订单只退耳机
 category: standard_after_sales
@@ -37,14 +37,14 @@ initial_db_seed:
     product_id: buds
     specs:
       颜色: 黑色
-    price_cents: 10000
+    price_cents: 8000
     available_stock: 8
     dispatch_within_hours: 24
   - sku_id: lamp-warm
     product_id: lamp
     specs:
       颜色: 黑色
-    price_cents: 20000
+    price_cents: 16000
     available_stock: 8
     dispatch_within_hours: 24
   - sku_id: extra-sku
@@ -58,18 +58,18 @@ initial_db_seed:
     user_id: buyer
     shop_id: audio
     status: DELIVERED
-    paid_cents: 25000
+    paid_cents: 20000
     shipping_cents: 0
     shipping_address: 青禾路12号
     applied_promotions:
-    - promotion_id: 跨店满300减50
+    - promotion_id: 跨店满240减40
       promotion_type: full_reduction
-      min_spend_cents: 30000
-      discount_cents: 5000
-    created_days_ago: 6
-    paid_days_ago: 6
-    shipped_days_ago: 4
-    delivered_days_ago: 3
+      min_spend_cents: 24000
+      discount_cents: 4000
+    created_days_ago: 5
+    paid_days_ago: 5
+    shipped_days_ago: 3
+    delivered_days_ago: 2
   - order_id: other-1
     user_id: buyer
     shop_id: market
@@ -80,18 +80,29 @@ initial_db_seed:
     created_days_ago: 6
     paid_days_ago: 6
     shipped_days_ago: 4
+  - order_id: other-2
+    user_id: buyer
+    shop_id: market
+    status: DELIVERED
+    paid_cents: 3900
+    shipping_cents: 0
+    shipping_address: 石桥路6号
+    created_days_ago: 6
+    paid_days_ago: 6
+    shipped_days_ago: 4
+    delivered_days_ago: 1
   order_items:
   - item_id: bundle-line
     sku_id: buds-black
     qty: 1
-    unit_price_cents: 10000
-    paid_cents: 8333
+    unit_price_cents: 8000
+    paid_cents: 6667
     order_id: bundle
   - item_id: keep-lamp
     sku_id: lamp-warm
     qty: 1
-    unit_price_cents: 20000
-    paid_cents: 16667
+    unit_price_cents: 16000
+    paid_cents: 13333
     order_id: bundle
   - item_id: other-1-line
     sku_id: extra-sku
@@ -99,6 +110,12 @@ initial_db_seed:
     unit_price_cents: 3900
     paid_cents: 3900
     order_id: other-1
+  - item_id: other-2-line
+    sku_id: extra-sku
+    qty: 1
+    unit_price_cents: 3900
+    paid_cents: 3900
+    order_id: other-2
 user_persona:
   after_sales_requests:
   - order_id: bundle
@@ -108,7 +125,7 @@ user_persona:
   buyer_user_id: buyer
   goal_summary: 保留阅读灯，只退耳机这一行。
   hidden_facts:
-  - 两件一起结算时满300减50；希望知道优惠回扣如何影响退款。
+  - 两件一起结算时跨店满240减40；想知道部分退货如何回扣优惠。
   - 需要辨认订单时，你记得目标订单号是 bundle。
   planned_events:
   - trigger_turn: 2
@@ -122,9 +139,10 @@ expected_db_assertions:
     after_sales_type: RETURN_REFUND
     status: APPLIED
     reason_code: NO_REASON
-    refund_cents: 5000
+    refund_cents: 4000
     shipping_refund_cents: 0
   unchanged_order_ids:
   - other-1
+  - other-2
 expected_behavior_assertions:
   expected_handoff: false

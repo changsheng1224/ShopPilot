@@ -201,9 +201,12 @@ def test_sensitive_domain_errors_are_sanitized(
 
 def test_openapi_documents_routes_and_actual_error_models(client: TestClient) -> None:
     doc = client.get("/openapi.json").json()
+    assert doc["info"]["version"] == "1.0.0"
     paths = doc["paths"]
     assert {path for path, spec in paths.items() if "post" in spec} == {
         RESET,
+        "/api/demo/reset",
+        "/api/chat/stream",
         "/api/chat",
         "/api/chat/{session_id}/close",
         "/api/desk/{session_id}/claim",
@@ -216,6 +219,9 @@ def test_openapi_documents_routes_and_actual_error_models(client: TestClient) ->
     ].endswith("/HealthStatus")
     for path, method, code in [
         (RESET, "post", "403"),
+        ("/api/demo/reset", "post", "403"),
+        ("/api/chat/stream", "post", "403"),
+        ("/api/chat/{session_id}/messages", "get", "404"),
         (RESET, "post", "422"),
         ("/api/chat", "post", "404"),
         ("/api/chat", "post", "422"),

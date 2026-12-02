@@ -16,7 +16,13 @@ def test_installed_wheel_runs_bundled_scenarios(tmp_path: Path) -> None:
         check=True,
     )
     (wheel,) = tmp_path.glob("*.whl")
+    assert wheel.name.startswith("shoppilot-1.0.0-")
     with ZipFile(wheel) as archive:
+        assert not any(
+            {"web", "dist", "node_modules"}.intersection(Path(name).parts)
+            or name.endswith((".js", ".mjs", ".css", ".html"))
+            for name in archive.namelist()
+        )
         assert {
             "shoppilot/seeds/demo_base.yaml",
             "shoppilot/seeds/multi_order_cases.yaml",
@@ -38,7 +44,11 @@ def test_installed_wheel_runs_bundled_scenarios(tmp_path: Path) -> None:
             for path in (project / seed_root).glob(pattern)
         }
         assert len([p for p in bundled if p.endswith(".yaml")]) == 18
-        assert len([p for p in bundled if p.endswith(".json")]) == 6
+        assert (
+            "shoppilot/datasets/tau_scenarios/seed/offline_scripts/track_shipment_and_exchange.json"
+            in bundled
+        )
+        assert len([p for p in bundled if p.endswith(".json")]) == 7
         assert {
             name
             for name in archive.namelist()
@@ -107,6 +117,7 @@ def test_installed_wheel_runs_bundled_scenarios(tmp_path: Path) -> None:
     assert json.loads(policy.stdout)["vip_pay_rate_bps"]["vip"] == 9500
     env = {
         **os.environ,
+        "SHOPPILOT_LLM_PROVIDER": "fake",
         "PYTHONPATH": str(installed),
         "SHOPPILOT_ENV": "test",
         "SHOPPILOT_DB_URL": "sqlite:///installed.db",
@@ -238,7 +249,10 @@ def test_installed_wheel_runs_bundled_scenarios(tmp_path: Path) -> None:
             "from fastapi.testclient import TestClient\n"
             "from shoppilot.api.app import create_app\n"
             "with TestClient(create_app()) as client:\n"
-            "    assert client.get('/openapi.json').json()['info']['version'] == '0.9.0'\n"
+            "    assert client.get('/openapi.json').json()['info']['version'] == '1.0.0'\n"
+            "    reset = client.post('/api/demo/reset?preset=async_lifecycle')\n"
+            "    reset.raise_for_status()\n"
+            "    assert reset.json()['offline_script_active']\n"
             "    result = client.post('/api/debug/reset-seed', "
             "json={'seed_file':'policy_pricing_cases.yaml'})\n"
             "    result.raise_for_status()\n"

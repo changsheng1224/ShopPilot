@@ -14,6 +14,7 @@ from shoppilot.eval.sut import EvidenceCollectionError, ShopPilotSut, TurnEviden
 from shoppilot.llm.fake import ScriptedFakeChatModel
 
 SCRIPTED = {
+    "track_shipment_and_exchange",
     "return_within_seven_days",
     "refund_and_recommend_alternative",
     "interrupt_return_to_cancel_other_order",
@@ -75,6 +76,10 @@ def test_cli_batch_runs_real_dialogues_and_exports_replayable_evidence(
                 r["order_id"] == "earbuds-black"
                 for r in trajectory.final_snapshot["after_sales"].values()
             )
+        elif key == "track_shipment_and_exchange":
+            assert {"get_shipment_tracking", "create_after_sales_request"} <= {
+                c.tool_name for c in calls
+            }
         elif key == "damaged_parcel_vision_dispute":
             assert trajectory.turns[1].attachment_ids == ("ear-photo",)
             assert result.db_diff.get("dispute_tickets")

@@ -5,7 +5,7 @@ provenance:
   - paid-12255
   - extra-2
   - vip
-  dataset_version: commerce-benchmark-1
+  dataset_version: commerce-benchmark-2
 scenario_id: order_page_entry_switch_guard_02
 title: 跨订单页切换时保留原确认卡
 category: multi_order_interrupt

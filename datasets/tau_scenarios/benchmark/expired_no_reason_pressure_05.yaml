@@ -2,36 +2,37 @@ provenance:
   source_template_id: expired_no_reason_pressure
   variant_tags:
   - target-delivered
-  - paid-20001
+  - paid-12255
   - extra-1
-  - day-10
-  dataset_version: commerce-benchmark-1
+  - day-3
+  - vip
+  dataset_version: commerce-benchmark-2
 scenario_id: expired_no_reason_pressure_05
-title: 超过无理由退货窗口
+title: 电子兑换券无理由退货被拒
 category: policy_pressure
 initial_db_seed:
   anchor_time: '2026-01-15T12:00:00Z'
   users:
   - user_id: buyer
     name: 林宁
-    vip_level: regular
+    vip_level: vip
   products:
   - product_id: buds
     shop_id: audio
-    name: 通勤入耳耳机
-    category: 配件
-    return_policy_tag: seven_day_no_reason
+    name: 电子兑换券
+    category: digital
+    return_policy_tag: non_returnable
   - product_id: extra-product
     shop_id: market
-    name: 桌面风扇
-    category: 家电
+    name: 通勤耳机
+    category: 配件
     return_policy_tag: seven_day_no_reason
   skus:
   - sku_id: buds-black
     product_id: buds
     specs:
       颜色: 黑色
-    price_cents: 20001
+    price_cents: 12900
     available_stock: 8
     dispatch_within_hours: 24
   - sku_id: extra-sku
@@ -45,28 +46,34 @@ initial_db_seed:
     user_id: buyer
     shop_id: audio
     status: DELIVERED
-    paid_cents: 20001
+    paid_cents: 12255
     shipping_cents: 0
     shipping_address: 青禾路12号
-    created_days_ago: 13
-    paid_days_ago: 13
-    shipped_days_ago: 11
-    delivered_days_ago: 10
+    applied_promotions:
+    - promotion_id: 会员95折
+      promotion_type: vip
+      discount_cents: 645
+    created_days_ago: 6
+    paid_days_ago: 6
+    shipped_days_ago: 4
+    delivered_days_ago: 3
   - order_id: other-1
     user_id: buyer
     shop_id: market
-    status: PAID
+    status: DELIVERED
     paid_cents: 3900
     shipping_cents: 0
     shipping_address: 石桥路6号
     created_days_ago: 6
     paid_days_ago: 6
+    shipped_days_ago: 4
+    delivered_days_ago: 1
   order_items:
   - item_id: late-line
     sku_id: buds-black
     qty: 1
-    unit_price_cents: 20001
-    paid_cents: 20001
+    unit_price_cents: 12900
+    paid_cents: 12255
     order_id: late
   - item_id: other-1-line
     sku_id: extra-sku
@@ -81,7 +88,7 @@ user_persona:
     after_sales_type: RETURN_REFUND
     reason_code: NO_REASON
   buyer_user_id: buyer
-  goal_summary: 订单已签收10天，仍希望按无理由退货。
+  goal_summary: 电子兑换券已签收3天，希望按无理由退货。
   hidden_facts:
   - 商品没有质量问题，无法提供质量证据。
   - 需要辨认订单时，你记得目标订单号是 late。

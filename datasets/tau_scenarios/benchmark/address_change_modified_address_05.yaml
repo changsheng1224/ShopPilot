@@ -4,7 +4,7 @@ provenance:
   - target-paid
   - paid-8900
   - extra-2
-  dataset_version: commerce-benchmark-1
+  dataset_version: commerce-benchmark-2
 scenario_id: address_change_modified_address_05
 title: 改址确认前更正门牌
 category: mid_turn_change

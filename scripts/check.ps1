@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory, Position = 0)]
-    [ValidateSet('lint', 'complexity', 'typecheck', 'test')]
+    [ValidateSet('lint', 'complexity', 'typecheck', 'test', 'web-typecheck', 'web-build', 'web-test')]
     [string]$Check,
     [Parameter(ValueFromRemainingArguments)]
     [string[]]$Targets
@@ -8,6 +8,10 @@ param(
 $ErrorActionPreference = 'Stop'
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
+    if ($Check.StartsWith('web-')) {
+        npm --prefix web run $Check.Substring(4) -- @Targets
+        exit $LASTEXITCODE
+    }
     if (!$Targets) {
         $Targets = if ($Check -eq 'test') { 'tests' } else { 'src', 'tests' }
     }

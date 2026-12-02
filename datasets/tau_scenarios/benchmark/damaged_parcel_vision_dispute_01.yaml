@@ -5,7 +5,7 @@ provenance:
   - paid-12900
   - extra-2
   - day-14
-  dataset_version: commerce-benchmark-1
+  dataset_version: commerce-benchmark-2
 scenario_id: damaged_parcel_vision_dispute_01
 title: 补传耳罩破损照片登记争议
 category: handoff_required

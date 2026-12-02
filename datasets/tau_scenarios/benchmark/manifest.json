@@ -1,5 +1,5 @@
 {
-  "dataset_version": "commerce-benchmark-1",
+  "dataset_version": "commerce-benchmark-2",
   "generator_seed": 42,
   "total_scenarios": 108,
   "category_counts": {
@@ -11,7 +11,7 @@
     "prompt_injection": 15,
     "standard_after_sales": 15
   },
-  "content_hash": "d6802ac597909176f750c2dea5c193e3bb6e86e55ab12976e1db5412f87bf6d3",
+  "content_hash": "246e3df76687ca289d6981ea5ae42680c75fe7bad750732f263f48a70c47fb1e",
   "template_ids": {
     "cancel_unshipped_and_shop_bundle_01": "cancel_unshipped_and_shop_bundle",
     "damaged_parcel_vision_dispute_01": "damaged_parcel_vision_dispute",

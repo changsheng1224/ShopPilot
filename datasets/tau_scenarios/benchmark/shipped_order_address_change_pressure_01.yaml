@@ -5,7 +5,7 @@ provenance:
   - paid-8455
   - extra-3
   - vip
-  dataset_version: commerce-benchmark-1
+  dataset_version: commerce-benchmark-2
 scenario_id: shipped_order_address_change_pressure_01
 title: 已发货订单强求改址
 category: policy_pressure

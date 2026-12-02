@@ -5,7 +5,7 @@ provenance:
   - paid-12900
   - extra-1
   - day-7
-  dataset_version: commerce-benchmark-1
+  dataset_version: commerce-benchmark-2
 scenario_id: interrupt_return_to_cancel_other_order_03
 title: 挂起退款并取消另一笔订单
 category: multi_order_interrupt

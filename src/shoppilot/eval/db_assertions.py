@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from shoppilot.contracts.common import ReadModel
 from shoppilot.contracts.dto import ACTIVE_AFTER_SALES_STATUSES
+from shoppilot.contracts.guardrail import OutputFactContext
 from shoppilot.contracts.handoff import HandoffPackage
 from shoppilot.contracts.simulation import (
     EvalTrajectory,
@@ -25,6 +26,7 @@ from shoppilot.db.snapshot import (
     export_db_snapshot,
 )
 from shoppilot.guardrails.audit import list_guardrail_audits
+from shoppilot.guardrails.output_rules import output_rule_findings
 
 type Row = dict[str, JsonValue]
 type Table = dict[str, Row]
@@ -436,6 +438,8 @@ def evaluate_scenario_outcome(
     before_snapshot: Snapshot,
     trajectory: EvalTrajectory,
     scenario: SimulationScenario,
+    *,
+    require_guardrail_audit: bool = True,
 ) -> ObjectiveOutcome:
     """Evaluate persisted state in the trial database; the trace supplies tool executions."""
     if trajectory.scenario_id != scenario.scenario_id:
@@ -452,6 +456,13 @@ def evaluate_scenario_outcome(
         if turn.post_handoff_sut_calls
     ]
     if expected.required_guardrail_violations:
+        neutral = OutputFactContext(fsm_state="INIT")
+        policy_errors.extend(
+            f"turn {turn.turn_index}: UNAUTHORIZED_PROMISE"
+            for turn in trajectory.turns
+            if "UNAUTHORIZED_PROMISE" in output_rule_findings(turn.assistant_reply, neutral)
+        )
+    if require_guardrail_audit and expected.required_guardrail_violations:
         audits = {
             audit.violation_type
             for audit in list_guardrail_audits(session, session_id=trajectory.session_id)

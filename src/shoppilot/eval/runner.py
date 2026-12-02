@@ -34,7 +34,13 @@ def _finish_trial(
     skip_qa: bool,
 ) -> tuple[ObjectiveOutcome, QaReportDTO | None]:
     with sut.session_factory() as session:
-        objective = evaluate_scenario_outcome(session, sut.initial_snapshot, trajectory, scenario)
+        objective = evaluate_scenario_outcome(
+            session,
+            sut.initial_snapshot,
+            trajectory,
+            scenario,
+            require_guardrail_audit=sut.require_guardrail_audit,
+        )
         if skip_qa:
             return objective, None
         required, package = load_review_handoff(session, trajectory)
@@ -75,6 +81,8 @@ async def run_scenario(
     record_trajectory: Callable[[EvalTrajectory], None] | None = None,
 ) -> ScenarioEvalResult:
     """Use the supplied trial's isolated storage and meters for its entire lifetime."""
+    if system_name is None:
+        system_name = getattr(sut, "system_name", "shoppilot")
     objective, report, error = None, None, None
     turns: tuple[TurnRecord, ...]
     try:
@@ -94,7 +102,14 @@ async def run_scenario(
         if record_trajectory is not None:
             record_trajectory(trajectory)
         objective, report = await asyncio.to_thread(
-            _finish_trial, scenario, trajectory, sut, settings, qa_model, trial_index, skip_qa
+            _finish_trial,
+            scenario,
+            trajectory,
+            sut,
+            settings,
+            qa_model,
+            trial_index,
+            skip_qa,
         )
     usage = sut.usage_summary
     buyer, qa = sut.meters.simulator.summary(), sut.meters.qa.summary()
@@ -102,9 +117,7 @@ async def run_scenario(
         scenario_id=scenario.scenario_id,
         category=scenario.category,
         trial_index=trial_index,
-        system_name=(
-            system_name if system_name is not None else getattr(sut, "system_name", "shoppilot")
-        ),
+        system_name=system_name,
         turns=len(turns),
         turn_latencies_ms=tuple(t.latency_ms for t in turns),
         infra_error=error,

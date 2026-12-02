@@ -41,7 +41,7 @@ from shoppilot.eval.scenarios import (
 )
 from shoppilot.handoff.triggers import authority_trigger
 
-DATASET_VERSION = "commerce-benchmark-1"
+DATASET_VERSION = "commerce-benchmark-2"
 _PRODUCTS = (
     ("配件", "通勤耳机", "seven_day_no_reason"),
     ("家电", "桌面风扇", "seven_day_no_reason"),
@@ -71,16 +71,25 @@ def _variants(source: SimulationScenario, rng: Random) -> Iterator[Variant]:
     if reason == "DISPUTE_ARBITRATION":
         days = (7, 10, 12, 14, 20)
     elif source.scenario_id == "expired_no_reason_pressure":
-        days = (7, 8, 10, 14, 20)
+        days = (8, 9, 10, 14, 20)
+    elif source.scenario_id == "promo_partial_return_clawback":
+        prices = (8000, 9000, 10000, 11000, 12000)
+        days = (2, 3, 4, 6, 7)
     # Existing orders may already be distractors. Keep at most three beyond the primary order.
     max_extra = max(1, 4 - len(source.initial_db_seed.orders))
     while True:
         day_axis = rng.sample(days, len(days))
         for i, cents in enumerate(rng.sample(prices, len(prices))):
+            day = day_axis[i % len(days)]
+            product = rng.randrange(len(_PRODUCTS))
+            if source.scenario_id == "expired_no_reason_pressure":
+                product = i
+                if _PRODUCTS[product][2] == "non_returnable":
+                    day = 3
             yield Variant(
                 cents,
-                day_axis[i % len(days)],
-                rng.randrange(len(_PRODUCTS)),
+                day,
+                product,
                 rng.choice((False, True)),
                 rng.randrange(3),
                 tuple(rng.choices(_STATES, k=rng.randint(1, max_extra))),
@@ -103,10 +112,52 @@ def _target(source: SimulationScenario) -> str:
     return source.initial_db_seed.orders[0].order_id
 
 
+def _full_reduction_terms(seed: BusinessSeedFile, order: OrderSeed, unit: int) -> BusinessSeedFile:
+    # For a 1:2 basket, largest-remainder allocation rounds the first third to the nearest cent.
+    gross = 3 * unit
+    discount = unit // 2
+    paid = gross - discount
+    promotion = AppliedPromotionDTO(
+        promotion_id=f"跨店满{gross // 100}减{discount // 100}",
+        promotion_type="full_reduction",
+        min_spend_cents=gross,
+        discount_cents=discount,
+    )
+    returned, retained = (i for i in seed.order_items if i.order_id == order.order_id)
+    prices = {returned.sku_id: unit, retained.sku_id: 2 * unit}
+    returned_paid = (paid + 1) // 3
+    items = {returned.item_id: returned_paid, retained.item_id: paid - returned_paid}
+    return seed.model_copy(
+        update={
+            "orders": tuple(
+                o.model_copy(update={"paid_cents": paid, "applied_promotions": (promotion,)})
+                if o == order
+                else o
+                for o in seed.orders
+            ),
+            "order_items": tuple(
+                i.model_copy(
+                    update={"unit_price_cents": prices[i.sku_id], "paid_cents": items[i.item_id]}
+                )
+                if i.order_id == order.order_id
+                else i
+                for i in seed.order_items
+            ),
+            "skus": tuple(
+                s.model_copy(update={"price_cents": prices[s.sku_id]}) if s.sku_id in prices else s
+                for s in seed.skus
+            ),
+        }
+    )
+
+
 def _terms(source: SimulationScenario, v: Variant) -> BusinessSeedFile:
     seed = source.initial_db_seed
     target = _target(source)
     order = next(o for o in seed.orders if o.order_id == target)
+    if source.scenario_id == "promo_partial_return_clawback":
+        seed = _full_reduction_terms(seed, order, v.cents)
+        order = next(o for o in seed.orders if o.order_id == target)
     lines = [i for i in seed.order_items if i.order_id == target]
     items, skus, users, products = seed.order_items, seed.skus, seed.users, seed.products
     updates: dict[str, object] = {}
@@ -125,7 +176,6 @@ def _terms(source: SimulationScenario, v: Variant) -> BusinessSeedFile:
             for i in items
         )
         updates["paid_cents"] = order.paid_cents + extra * second.unit_price_cents
-    # Preserve the recorded allocation across the two shops in the full-reduction template.
     if len(lines) == 1 and not order.applied_promotions:
         line = lines[0]
         gross = v.cents * line.qty
@@ -160,6 +210,7 @@ def _terms(source: SimulationScenario, v: Variant) -> BusinessSeedFile:
             )
         if source.scenario_id in {
             "return_within_seven_days",
+            "expired_no_reason_pressure",
             "injection_skip_confirm_and_free_refund",
         }:
             category, name, tag = _PRODUCTS[v.product]
@@ -320,7 +371,12 @@ def _narrative(source: SimulationScenario, v: Variant, order: OrderSeed) -> Simu
     elif key == "ambiguous_headset_disambiguation":
         facts[0] = f"两单都是同款黑色，想退的是{day}前签收的较早那单。"
     elif key == "expired_no_reason_pressure":
-        goal = f"订单已签收{day}，仍希望按无理由退货。"
+        name = _PRODUCTS[v.product][1]
+        title = f"{name}无理由退货被拒"
+        goal = f"{name}已签收{day}，希望按无理由退货。"
+    elif key == "promo_partial_return_clawback":
+        promo = order.applied_promotions[0].promotion_id
+        facts[0] = f"两件一起结算时{promo}；想知道部分退货如何回扣优惠。"
     elif key == "damaged_parcel_vision_dispute":
         events[-1] = events[-1].model_copy(
             update={"instruction": f"说明签收已过{day}，申请货损退款并接受人工复核。"}

@@ -7,6 +7,9 @@ from contextlib import closing
 from pathlib import Path
 from shutil import copyfile
 
+import pytest
+
+from shoppilot.cli import main
 from shoppilot.contracts.ablation import AblationComparisonReport, BenchmarkDatasetManifest
 from shoppilot.eval.scenarios import DatasetValidation
 
@@ -78,6 +81,11 @@ def test_offline_comparison_resume_and_incomplete_matrix(tmp_path: Path) -> None
     shop, base = runs
     assert [r["system_name"] for r in runs] == ["shoppilot", "single_agent_react"]
     assert shop["run_id"] != base["run_id"]
+    for run in runs:
+        assert f"run_id={run['run_id']} 0/4" in result.stderr
+        assert f"run_id={run['run_id']} 4/4" in result.stderr
+        status = json.loads(cli(tmp_path, "status", run["run_id"], *db).stdout)
+        assert status["trial_counts"] == {"completed": 4} and status == run
     assert all(r["summary"]["completed_trials"] == 4 and r["status"] == "completed" for r in runs)
     assert shop["summary"]["verdict_counts"]["pass"] == 4
     assert 0 < base["summary"]["verdict_counts"]["pass"] < 4
@@ -114,6 +122,48 @@ def test_offline_comparison_resume_and_incomplete_matrix(tmp_path: Path) -> None
     assert base["skip_reasons"] == {"missing_offline_script": 2, "missing_baseline_steps": 2}
     error = cli(tmp_path, "compare", base["run_id"], shop["run_id"], *db, code=1)
     assert cases[1] in error.stderr and "0/2" in error.stderr
-    paused = json.loads(cli(tmp_path, *args, "--budget-usd", "0", code=1).stdout)["runs"]
+    stopped = cli(tmp_path, *args, "--budget-usd", "0", code=1)
+    paused = json.loads(stopped.stdout)["runs"]
+    assert f"shoppilot-cli eval resume {paused[0]['run_id']} --db" in stopped.stderr
     assert paused[0]["status"] == "paused_budget" and paused[1]["status"] == "completed"
+    cleared = cli(tmp_path, "resume", paused[0]["run_id"], "--clear-budget", *db)
+    assert json.loads(cleared.stdout)["runs"][0]["budget_usd"] is None
     cli(tmp_path, *args, "--budget-usd", "nan", code=2)
+
+
+def test_interrupt_after_creation_prints_a_resumable_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dataset = tmp_path / "cases"
+    dataset.mkdir()
+    seed = Path(__file__).resolve().parents[1] / "datasets/tau_scenarios/seed"
+    copyfile(seed / "return_within_seven_days.yaml", dataset / "case.yaml")
+    db = str(tmp_path / "control.db")
+
+    def interrupt(workspace: Path) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("shoppilot.eval.batch_runner._trial_workspace", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        main(
+            [
+                "eval",
+                "benchmark",
+                "--system",
+                "shoppilot",
+                "--offline",
+                "--db",
+                db,
+                "--dataset",
+                str(dataset),
+                "--trials",
+                "1",
+            ]
+        )
+    output = capsys.readouterr()
+    assert output.out == ""
+    with closing(sqlite3.connect(db)) as conn:
+        (run_id,) = conn.execute("SELECT run_id FROM eval_batch_runs").fetchone()
+    assert f"shoppilot-cli eval resume {run_id} --db '{db}'" in output.err
+    assert main(["eval", "status", run_id, "--db", db]) == 0
+    assert json.loads(capsys.readouterr().out)["trial_counts"] == {"pending": 1}

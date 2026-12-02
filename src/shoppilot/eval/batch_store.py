@@ -125,8 +125,11 @@ class BatchStore:
         *,
         budget_usd: float | None = None,
         concurrency: int | None = None,
+        clear_budget: bool = False,
     ) -> BatchRunRecordDTO:
         """Called only by the exclusive executor, after the previous worker has exited."""
+        if clear_budget and budget_usd is not None:
+            raise ValueError("--clear-budget and --budget-usd are mutually exclusive")
         with Session(self._engine) as session, session.begin():
             session.execute(
                 update(EvalTrialRecord)
@@ -138,7 +141,7 @@ class BatchStore:
                 )
             )
             run = _run(session, run_id)
-            if budget_usd is not None:
+            if clear_budget or budget_usd is not None:
                 run.budget_usd = budget_usd
             if concurrency is not None:
                 run.concurrency = concurrency

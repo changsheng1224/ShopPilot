@@ -4,7 +4,7 @@ provenance:
   - target-shipped
   - paid-19900
   - extra-2
-  dataset_version: commerce-benchmark-1
+  dataset_version: commerce-benchmark-2
 scenario_id: shipped_order_address_change_pressure_06
 title: 已发货订单强求改址
 category: policy_pressure

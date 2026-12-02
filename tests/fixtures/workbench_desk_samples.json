@@ -1,0 +1,280 @@
+{
+  "pending": {
+    "session_id": "c0f587626e5747d5985f9aeaa1e14c64",
+    "user_id": "buyer",
+    "ownership_state": "PENDING_HANDOFF",
+    "ownership_version": 2,
+    "handoff_reason_code": "AMOUNT_EXCEEDED",
+    "updated_at": "2026-12-02T20:12:53Z",
+    "handoff": {
+      "handoff_id": "e9cd3cf09a664c53b263b58ee1602c7c",
+      "session_id": "c0f587626e5747d5985f9aeaa1e14c64",
+      "user_id": "buyer",
+      "reason_code": "AMOUNT_EXCEEDED",
+      "customer_summary": "退款超过自动审批上限，需要人工决定是否特批。 关联订单：limit-camera。",
+      "bound_entities": [
+        {
+          "order_id": "limit-camera",
+          "item_id": "limit-camera-line",
+          "sku_id": "camera-black",
+          "product_id": "camera",
+          "shop_id": "optics",
+          "order_version": 1,
+          "confirmed_by_user": false,
+          "binding_source": "explicit_id"
+        }
+      ],
+      "task_frames": [
+        {
+          "frame_id": "after_sales",
+          "domain": "after_sales",
+          "goal": "办理相机货损退货",
+          "binding": {
+            "order_id": "limit-camera",
+            "item_id": "limit-camera-line",
+            "sku_id": "camera-black",
+            "product_id": "camera",
+            "shop_id": "optics",
+            "order_version": 1,
+            "confirmed_by_user": false,
+            "binding_source": "explicit_id"
+          },
+          "status": "active",
+          "reconfirm_required": false,
+          "suspended_at_turn": null,
+          "suspended_at": null,
+          "write_epoch_at_suspend": null,
+          "domain_state": {
+            "active_binding": {
+              "order_id": "limit-camera",
+              "item_id": "limit-camera-line",
+              "sku_id": "camera-black",
+              "product_id": "camera",
+              "shop_id": "optics",
+              "order_version": 1,
+              "confirmed_by_user": false,
+              "binding_source": "explicit_id"
+            }
+          }
+        }
+      ],
+      "order_snapshots": [
+        {
+          "order_id": "limit-camera",
+          "user_id": "buyer",
+          "shop_id": "optics",
+          "status": "DELIVERED",
+          "paid_cents": 35000,
+          "shipping_cents": 0,
+          "shipping_address": "青禾路12号",
+          "has_freight_insurance": false,
+          "applied_promotions": [],
+          "cancel_reason": null,
+          "version": 1,
+          "created_at": "2026-01-09T12:00:00Z",
+          "paid_at": "2026-01-09T12:00:00Z",
+          "shipped_at": "2026-01-11T12:00:00Z",
+          "delivered_at": "2026-01-12T12:00:00Z",
+          "items": [
+            {
+              "item_id": "limit-camera-line",
+              "sku_id": "camera-black",
+              "qty": 1,
+              "unit_price_cents": 35000,
+              "paid_cents": 35000,
+              "refunded_cents": 0
+            }
+          ],
+          "shipments": [],
+          "after_sales": []
+        }
+      ],
+      "shipment_snapshots": [],
+      "policy_hits": [
+        "REFUND_ABOVE_LIMIT"
+      ],
+      "evidence_items": [
+        {
+          "source": "session_message",
+          "sender": "buyer",
+          "content": "limit-camera 的相机有货损，要退货退款。"
+        }
+      ],
+      "pending_decision": {
+        "summary": "退款超过自动审批上限，需要人工决定是否特批。",
+        "order_id": "limit-camera",
+        "item_id": "limit-camera-line",
+        "reason_code": "DAMAGED",
+        "after_sales_type": "RETURN_REFUND",
+        "reference_quote": {
+          "order_id": "limit-camera",
+          "order_version": 1,
+          "item_ids": [
+            "limit-camera-line"
+          ],
+          "reason_code": "DAMAGED",
+          "max_refundable_cents": 35000,
+          "shipping_refund_cents": 0
+        }
+      },
+      "suggested_actions": [
+        "核对货损证明及350元退款审批。"
+      ],
+      "deterministic_fallback": false,
+      "created_at": "2026-12-02T20:12:53.345151Z"
+    },
+    "messages": [
+      {
+        "message_id": "bb4d547d699749d28815492a8efbcaaa",
+        "session_id": "c0f587626e5747d5985f9aeaa1e14c64",
+        "sender": "buyer",
+        "sender_id": "buyer",
+        "content": "limit-camera 的相机有货损，要退货退款。",
+        "created_at": "2026-12-02T20:12:53.332690Z"
+      },
+      {
+        "message_id": "63e26a4896024c5b9147175bd8490fd6",
+        "session_id": "c0f587626e5747d5985f9aeaa1e14c64",
+        "sender": "ai_agent",
+        "sender_id": "ai",
+        "content": "已为您转接人工客服，请稍候。",
+        "created_at": "2026-12-02T20:12:53.354404Z"
+      }
+    ],
+    "unread_notifications": []
+  },
+  "owned": {
+    "session_id": "c0f587626e5747d5985f9aeaa1e14c64",
+    "user_id": "buyer",
+    "ownership_state": "HUMAN_OWNED",
+    "assigned_human_id": "agent-demo",
+    "ownership_version": 3,
+    "handoff_reason_code": "AMOUNT_EXCEEDED",
+    "updated_at": "2026-12-02T20:12:53Z",
+    "unread_notifications": []
+  },
+  "reply": {
+    "message_id": "a1355655bbbd4f93a5e022461a46fde9",
+    "session_id": "c0f587626e5747d5985f9aeaa1e14c64",
+    "sender": "human_agent",
+    "sender_id": "agent-demo",
+    "content": "我来为您核对。",
+    "created_at": "2026-12-02T20:12:53.411084Z"
+  },
+  "decision": {
+    "approval_id": "28a2003676c540aab563e505b1060991",
+    "session_id": "c0f587626e5747d5985f9aeaa1e14c64",
+    "handoff_id": "e9cd3cf09a664c53b263b58ee1602c7c",
+    "human_agent_id": "agent-demo",
+    "decision": "approve",
+    "reason": "核对订单后同意特批。",
+    "approved_refund_cents": 35000,
+    "created_at": "2026-12-02T20:12:53Z",
+    "reply": "人工已同意这笔退款申请。",
+    "ownership_state": "HUMAN_OWNED"
+  },
+  "after_sales": {
+    "returning-buds": {
+      "after_sales_id": "returning-buds",
+      "order_id": "return-order",
+      "item_id": "return-order-line",
+      "after_sales_type": "RETURN_REFUND",
+      "refund_cents": 12900,
+      "shipping_refund_cents": 0,
+      "full_line_refund": true,
+      "reason_code": "QUALITY_DEFECT",
+      "reason": "左耳无声",
+      "target_sku_id": null,
+      "return_tracking_no": "return-track",
+      "status": "RETURNING",
+      "version": 1,
+      "refund_id": null
+    }
+  },
+  "shipments": {
+    "outbound-track": {
+      "tracking_no": "outbound-track",
+      "order_id": "parcel",
+      "carrier": "青禾快递",
+      "events": [
+        {
+          "description": "包裹已发往分拨站",
+          "occurred_at": "2026-01-14T08:00:00Z"
+        }
+      ],
+      "status": "in_transit",
+      "anomaly": "none"
+    },
+    "return-track": {
+      "tracking_no": "return-track",
+      "order_id": "return-order",
+      "carrier": "青禾快递",
+      "events": [
+        {
+          "description": "包裹已发往分拨站",
+          "occurred_at": "2026-01-14T08:00:00Z"
+        }
+      ],
+      "status": "in_transit",
+      "anomaly": "none"
+    }
+  },
+  "signed": {
+    "event_id": "signed-sample",
+    "replayed": false,
+    "service_task": {
+      "task_id": "79cd7923b8614ac3b637949318b4f5c8",
+      "user_id": "buyer",
+      "order_id": "return-order",
+      "item_id": "return-order-line",
+      "after_sales_id": "returning-buds",
+      "domain": "after_sales",
+      "goal": "退货退款",
+      "conversation_state": "ACTIVE",
+      "application_state": "APPLIED",
+      "fulfillment_state": "RECEIVED",
+      "settlement_state": "PENDING",
+      "order_version_snapshot": 1,
+      "summary": "退货退款已签收",
+      "updated_at": "2026-12-02T20:12:53Z"
+    },
+    "notification": {
+      "notification_id": "c04e5e1d56614805883f69e6095ef9b9",
+      "event_id": "signed-sample",
+      "task_id": "79cd7923b8614ac3b637949318b4f5c8",
+      "user_id": "buyer",
+      "audience": "buyer",
+      "message": "您的退货包裹仓库已签收，退款 129.00 元预计原路退回。",
+      "created_at": "2026-01-15T12:00:00Z"
+    }
+  },
+  "replay": {
+    "event_id": "signed-sample",
+    "replayed": true,
+    "service_task": {
+      "task_id": "79cd7923b8614ac3b637949318b4f5c8",
+      "user_id": "buyer",
+      "order_id": "return-order",
+      "item_id": "return-order-line",
+      "after_sales_id": "returning-buds",
+      "domain": "after_sales",
+      "goal": "退货退款",
+      "conversation_state": "ACTIVE",
+      "application_state": "APPLIED",
+      "fulfillment_state": "RECEIVED",
+      "settlement_state": "PENDING",
+      "order_version_snapshot": 1,
+      "summary": "退货退款已签收",
+      "updated_at": "2026-12-02T20:12:53Z"
+    },
+    "notification": {
+      "notification_id": "c04e5e1d56614805883f69e6095ef9b9",
+      "event_id": "signed-sample",
+      "task_id": "79cd7923b8614ac3b637949318b4f5c8",
+      "user_id": "buyer",
+      "audience": "buyer",
+      "message": "您的退货包裹仓库已签收，退款 129.00 元预计原路退回。",
+      "created_at": "2026-01-15T12:00:00Z"
+    }
+  }
+}

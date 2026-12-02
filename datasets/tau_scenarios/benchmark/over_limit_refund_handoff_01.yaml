@@ -5,7 +5,7 @@ provenance:
   - paid-58000
   - extra-2
   - day-3
-  dataset_version: commerce-benchmark-1
+  dataset_version: commerce-benchmark-2
 scenario_id: over_limit_refund_handoff_01
 title: 580.00 元货损退货转人工审批
 category: handoff_required

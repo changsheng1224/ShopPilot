@@ -6,7 +6,7 @@ provenance:
   - extra-1
   - day-2
   - vip
-  dataset_version: commerce-benchmark-1
+  dataset_version: commerce-benchmark-2
 scenario_id: return_modified_to_exchange_04
 title: 确认前从退货改为换货
 category: mid_turn_change
